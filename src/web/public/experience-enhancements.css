@@ -17,6 +17,9 @@
 .mm-auto-group { display: grid; gap: 6px; margin-top: 12px; padding: 10px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg-secondary); color: var(--text-secondary); font-size: 12px; }
 .mm-auto-group > div { display: flex; flex-wrap: wrap; gap: 5px 10px; min-width: 0; }
 .mm-auto-group strong { min-width: 0; color: var(--text); font-weight: 600; overflow-wrap: anywhere; }
+.mm-auto-diagnostics { margin-top: 12px; padding: 10px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg-secondary); font-size: 12px; line-height: 1.5; }
+.mm-auto-diagnostics h4 { margin: 0 0 5px; color: var(--text); }
+.mm-auto-diagnostics p { margin: 4px 0 0; color: var(--text-secondary); overflow-wrap: anywhere; }
 .mm-auto-notes, .mm-auto-comparison > details, .mm-auto-history details { margin-top: 10px; color: var(--text-secondary); font-size: 12px; }
 .mm-auto-comparison summary { cursor: pointer; color: var(--text); }
 .mm-auto-notes p { margin: 8px 0; line-height: 1.6; }

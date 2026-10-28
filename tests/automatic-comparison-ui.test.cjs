@@ -66,3 +66,10 @@ test('a failed comparison read exposes the reason and a manual retry',async()=>{
  w.eval(fs.readFileSync(path.join(__dirname,'../src/web/public/automatic-comparison.js'),'utf8'));await w.MoneyMoneyAutomaticComparison.refresh('stocks');
  const panel=w.document.getElementById('mm-automatic-comparison');assert.match(panel.textContent,/连接失败/);const retry=panel.querySelector('button');assert.ok(retry,'failure should offer a retry');retry.click();await new Promise(resolve=>setImmediate(resolve));assert.equal(calls,2);assert.match(panel.textContent,/最近轮次/);dom.window.close();
 });
+test('diagnostics distinguish current controls from last round and never infer unrecorded stages',async()=>{
+ const dom=new JSDOM('<div id="paper-tab" class="active"><div id="ai-runners-list"></div></div>',{url:'https://example.com',runScripts:'outside-only',pretendToBeVisual:true}),w=dom.window;
+ const data={enabled:true,groups:[{market:'stocks',groupId:'new',model:'provider/m',instruments:['MU'],excluded:[],paused:true}],history:[{market:'stocks',groupId:'old',at:'2026-10-28T16:00:00Z',instrument:'SNDK',status:'waiting',reason:'观察快照 Hash 不一致'}]};
+ let calls=0;w.mm_isGuest=false;w.fetch=async()=>{calls++;return {ok:true,json:async()=>({success:true,featureEnabled:true,budget:{remaining:0},data})};};
+ w.eval(fs.readFileSync(path.join(__dirname,'../src/web/public/automatic-comparison.js'),'utf8'));await w.MoneyMoneyAutomaticComparison.refresh('stocks');
+ const diag=w.document.querySelector('[data-auto-diagnostics]');assert.ok(diag);assert.match(diag.textContent,/此市场已暂停/);assert.match(diag.textContent,/0\/24/);assert.match(diag.textContent,/旧对照组/);assert.match(diag.textContent,/观察快照 Hash 不一致/);assert.match(diag.textContent,/阶段证据未记录/);assert.equal(calls,1);dom.window.close();
+});
