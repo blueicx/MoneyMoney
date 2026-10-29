@@ -5,10 +5,12 @@ import type {CashflowCorrections} from '../features/portfolio-cashflow-correctio
 import type {LotPreviewInput,previewPortfolioLots} from '../features/portfolio-lot-preview';
 import type {PortfolioLotStore} from '../features/portfolio-lot-store';
 import type {BalanceObservations} from '../features/portfolio-balance-observations';
+import type {reconcileBalanceEvidence} from '../features/portfolio-balance-reconciliation';
 
 type Reconcile=(accountSource:string,accountId:string,before:string,after:string)=>ReturnType<typeof reconcileCashflowEvidence>;
 type LotPreview=(input:LotPreviewInput)=>ReturnType<typeof previewPortfolioLots>;
-export function createPortfolioCashflowRouter(store:CashflowLedger,csrfValid:(req:express.Request)=>boolean,reconcile?:Reconcile,corrections?:CashflowCorrections,lotPreview?:LotPreview,lotStore?:PortfolioLotStore,balances?:BalanceObservations){
+type BalanceReconcile=(source:string,id:string,before:string,after:string)=>ReturnType<typeof reconcileBalanceEvidence>;
+export function createPortfolioCashflowRouter(store:CashflowLedger,csrfValid:(req:express.Request)=>boolean,reconcile?:Reconcile,corrections?:CashflowCorrections,lotPreview?:LotPreview,lotStore?:PortfolioLotStore,balances?:BalanceObservations,balanceReconcile?:BalanceReconcile){
  const router=express.Router();
  router.use((req,res,next)=>{res.setHeader('Cache-Control','private, no-store');if((req as any).user?.role!=='admin'){res.status(403).json({success:false,reason:'现金流证据仅限管理员'});return;}if(req.method!=='GET'&&!csrfValid(req)){res.status(403).json({success:false,reason:'CSRF 校验失败'});return;}next();});
  const fields=(value:Record<string,unknown>,allow:string[])=>{if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(key=>!allow.includes(key)))throw Error('请求字段无效');};
@@ -17,6 +19,7 @@ export function createPortfolioCashflowRouter(store:CashflowLedger,csrfValid:(re
  const lotFail=(res:express.Response,error:unknown)=>{const message=error instanceof Error?error.message:'';if(/账单或修正版本已变化|持仓对照证据Hash已变化|批次预览Hash已变化/.test(message))return res.status(409).json({success:false,reason:message});return fail(res,error);};
  const balanceFail=(res:express.Response,error:unknown)=>{const message=error instanceof Error?error.message:'';if(/余额预览Hash已变化|导入账户版本已变化/.test(message))return res.status(409).json({success:false,reason:message});return fail(res,error);};
  const subtotalInfo=(row:{subtotalsByBasis?:unknown})=>row.subtotalsByBasis?{subtotalStatus:'classified'}:{subtotalStatus:'unknown',subtotalReason:legacySubtotalReason};
+ router.get('/balances/reconcile',(req,res)=>{try{fields(req.query as Record<string,unknown>,['accountSource','accountId','before','after']);if(!balanceReconcile||['accountSource','accountId','before','after'].some(key=>typeof req.query[key]!=='string'))throw Error('需要明确账户和两个余额观察');const data=balanceReconcile(String(req.query.accountSource),String(req.query.accountId),String(req.query.before),String(req.query.after));res.json({success:true,data,dataStatus:data.status,executionEnabled:false});}catch(error){balanceFail(res,error);}});
  router.get('/balances',(req,res)=>{try{fields(req.query as Record<string,unknown>,['accountSource','accountId']);if(!balances||typeof req.query.accountSource!=='string'||typeof req.query.accountId!=='string')throw Error('需要明确账户身份');res.json({success:true,data:balances.list(req.query.accountSource,req.query.accountId),executionEnabled:false});}catch(error){balanceFail(res,error);}});
  router.post('/balances/preview',(req,res)=>{try{if(!balances)throw Error('余额证据不可用');const {version}=identity(req),data=balances.preview(req.body,version);res.json({success:true,data,executionEnabled:false});}catch(error){balanceFail(res,error);}});
  router.post('/balances/confirm',(req,res)=>{try{fields(req.body,['input','previewHash','confirmationToken','expiresAt','acknowledge']);if(!balances)throw Error('余额证据不可用');const {key,version}=identity(req),data=balances.confirm(req.body.input,String(req.body.previewHash||''),version,key,req.body.acknowledge===true,req.body.confirmationToken,req.body.expiresAt);res.json({success:true,data,executionEnabled:false});}catch(error){balanceFail(res,error);}});
