@@ -27,7 +27,7 @@ test('cashflow evidence requires a loaded account, preview and explicit confirma
  Object.defineProperty(w.document,'hidden',{value:false});w.mm_isLoggedIn=true;w.mm_isGuest=false;
  const accountVersion={id:'portfolio_import_'+'a'.repeat(64),number:2,contentHash:'b'.repeat(64)};
  w.fetch=async(url,options={})=>{const path=String(url),body=options.body?JSON.parse(options.body):null;calls.push({url:path,method:options.method||'GET',headers:options.headers,body});
-  const data=path.includes('/current?')?{version:accountVersion}:path.includes('/portfolio-cashflow-ledger?')?{revision:0,records:[],reason:'完整余额未知'}:path.endsWith('/preview')?{id:'cashflow_preview_fixture',account:accountVersion,accountSource:'manual',accountId:'main',sourceName:body.sourceName,events:body.events,expectedRevision:0,contentHash:'c'.repeat(64),reason:'不代表完整余额'}:{revision:1,events:[],reason:'仅为证据'};
+  const data=path.includes('/current?')?{version:accountVersion}:path.includes('/corrections?')?{revision:0,entries:[]}:path.includes('/portfolio-cashflow-ledger?')?{revision:0,records:[],reason:'完整余额未知'}:path.endsWith('/preview')?{id:'cashflow_preview_fixture',account:accountVersion,accountSource:'manual',accountId:'main',sourceName:body.sourceName,events:body.events,expectedRevision:0,contentHash:'c'.repeat(64),reason:'不代表完整余额'}:{revision:1,events:[],reason:'仅为证据'};
   return {ok:true,json:async()=>({success:true,data})};};
  try{w.eval(fs.readFileSync('src/web/public/advanced-research-workspace.js','utf8'));w.document.dispatchEvent(new w.Event('DOMContentLoaded'));
   const panel=w.document.querySelector('[data-advanced-research]'),cash=panel.querySelector('[data-cashflow-ledger]');assert.ok(cash);
@@ -41,6 +41,21 @@ test('cashflow evidence requires a loaded account, preview and explicit confirma
   find('预览现金流证据').click();await new Promise(resolve=>setTimeout(resolve,20));w.confirm=()=>true;confirm.click();await new Promise(resolve=>setTimeout(resolve,20));
   const saved=calls.find(call=>call.url.endsWith('/confirm'));assert.equal(saved.body.acknowledge,true);assert.equal(saved.headers['if-match'],'0');assert.match(saved.headers['idempotency-key'],/^[a-f0-9-]{36}$/);assert.match(cash.textContent,/完整现金余额|完整余额/);
   panel.querySelector('[name=accountId]').value='other';panel.querySelector('[name=accountId]').dispatchEvent(new w.Event('input',{bubbles:true}));assert.equal(confirm.disabled,true);
+ }finally{dom.window.close();}
+});
+
+test('cashflow corrections require explicit preview and confirmation and retain original evidence',async()=>{
+ const dom=new JSDOM('<div id="market-workspace-shell" data-workspace="research-lab" data-market-scope="stocks"><div id="mm-research-lab"></div></div>',{url:'http://localhost/',runScripts:'outside-only'}),w=dom.window,calls=[];
+ Object.defineProperty(w.document,'hidden',{value:false});w.mm_isLoggedIn=true;w.mm_isGuest=false;
+ const record={id:'cashflow_record_fixture',contentHash:'b'.repeat(64),revision:1,sourceName:'账单',confirmedAt:'2026-03-01',account:{number:2},events:[{sourceId:'trade-1',kind:'buy',amount:90,currency:'USD',at:'2026-01-05T00:00:00Z',market:'stocks',instrument:'stock:us:AAPL',quantity:1}]};
+ w.fetch=async(url,options={})=>{const path=String(url),body=options.body?JSON.parse(options.body):null;calls.push({url:path,method:options.method||'GET',headers:options.headers,body});const data=path.includes('/current?')?{version:{id:'portfolio_import_'+'a'.repeat(64),number:2}}:path.includes('/corrections?')?{revision:0,entries:[]}:path.includes('/portfolio-cashflow-ledger?')?{revision:1,records:[record]}:path.endsWith('/corrections/preview')?{id:'correction-preview',contentHash:'c'.repeat(64),expectedRevision:0,sourceEvent:record.events[0],...body}:path.endsWith('/confirm')?{revision:1,action:'exclude',recordId:record.id,sourceId:'trade-1',reason:'账单重复'}:{};return {ok:true,json:async()=>({success:true,data})};};
+ try{w.eval(fs.readFileSync('src/web/public/advanced-research-workspace.js','utf8'));w.document.dispatchEvent(new w.Event('DOMContentLoaded'));const panel=w.document.querySelector('[data-advanced-research]'),cash=panel.querySelector('[data-cashflow-ledger]');panel.querySelector('[name=accountSource]').value='manual';panel.querySelector('[name=accountId]').value='main';
+  const find=label=>[...cash.querySelectorAll('button')].find(button=>button.textContent===label);find('读取账户与现金流').click();await new Promise(resolve=>setTimeout(resolve,20));
+  const correction=cash.querySelector('[data-cashflow-corrections]');assert.ok(correction);const target=correction.querySelector('[name=correctionTarget]');target.selectedIndex=1;target.dispatchEvent(new w.Event('change',{bubbles:true}));correction.querySelector('[name=correctionReason]').value='账单重复';
+  find('预览账单修正').click();await new Promise(resolve=>setTimeout(resolve,20));const preview=calls.find(call=>call.url.endsWith('/corrections/preview'));assert.equal(preview.body.recordHash,record.contentHash);assert.equal(preview.body.cashRevision,1);assert.equal(preview.headers['if-match'],'0');
+  const previewText=correction.querySelector('[data-correction-output]').textContent;assert.match(previewText,/90 USD/);assert.match(previewText,/stock:us:AAPL/);assert.match(previewText,/2026-01-05/);assert.match(previewText,/账单重复/);assert.match(previewText,/b{64}/);
+  w.confirm=()=>false;find('确认账单修正').click();await new Promise(resolve=>setTimeout(resolve,10));assert.equal(calls.filter(call=>call.url.includes('/corrections/previews/')).length,0);
+  w.confirm=()=>true;find('确认账单修正').click();await new Promise(resolve=>setTimeout(resolve,20));const saved=calls.find(call=>call.url.includes('/corrections/previews/'));assert.equal(saved.body.acknowledge,true);assert.match(correction.textContent,/原始记录/);
  }finally{dom.window.close();}
 });
 
