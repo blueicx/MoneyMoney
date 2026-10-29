@@ -41,6 +41,23 @@
     const evidence=node('details');evidence.append(node('summary','查看原始记录 Hash'),node('p',`较早：${row.before?.rawHash||'未记录'}`),node('p',`较晚：${row.after?.rawHash||'未记录'}`));card.append(evidence);list.append(card);
    }if(!list.childElementCount)list.append(node('p','所选版本没有可显示的持仓观察。'));reconcileOutput.append(list);
   }),reconcileOutput);imports.insertBefore(reconciliation,importOut);
+  const cashReconcileOutput=node('div','',{'data-cashflow-reconcile-output':'','data-advanced-output':'','aria-live':'polite'});
+  for(const control of [source,account,beforeSelect,afterSelect])control.addEventListener(control.tagName==='SELECT'?'change':'input',()=>cashReconcileOutput.replaceChildren());
+  reconciliation.insertBefore(button('对照已保存账单',async()=>{
+   if(!versionAccount||versionAccount!==currentAccount()||!beforeSelect.value||!afterSelect.value)throw Error('请先为当前账户选择两个已确认版本');
+   const captured=JSON.stringify([currentAccount(),beforeSelect.value,afterSelect.value]),query=new URLSearchParams({accountSource:source.value.trim(),accountId:account.value.trim(),before:beforeSelect.value,after:afterSelect.value});
+   const result=await request('/api/research/portfolio-cashflow-ledger/reconcile?'+query);if(!result||captured!==JSON.stringify([currentAccount(),beforeSelect.value,afterSelect.value]))return;
+   const data=result.data;cashReconcileOutput.replaceChildren(node('p',data.reason),node('p',`现金流证据版本 ${data.ledgerRevision} · 未匹配的其他交易 ${data.unassignedTrades.length} 条`));
+   for(const [currency,totals] of Object.entries(data.byCurrency||{}))cashReconcileOutput.append(node('p',`全部已保存账单 · ${currency}：`+Object.entries(totals).map(([kind,amount])=>{const [type,basis]=kind.split(':'),basisName={gross:'交易总额',net:'净额',unknown:'口径未知'};return `${kinds[type]||type}${basis?'（'+(basisName[basis]||basis)+'）':''} ${amount}`;}).join(' · ')));
+   const list=node('div','',{className:'mm-reconcile-list'});
+   for(const row of data.positions||[]){const card=node('article','',{className:'mm-reconcile-card','data-cashflow-reconcile-position':''});
+    card.append(node('strong',`${row.instrument} · ${row.currency} · ${row.status==='partial'?'部分证据':'未知'}`),node('p',`观察数量变化 ${row.observedQuantityChange??'未知'} · 已记录交易净数量 ${row.recordedTradeQuantityChange??'未知'} · 未解释差额 ${row.unexplainedQuantityChange??'未知'}`),node('p',row.reason));
+    if(row.tradeEvidence.length||row.currencyConflicts.length){const evidence=node('details');evidence.append(node('summary',`查看 ${row.tradeEvidence.length} 条同币种交易及 ${row.currencyConflicts.length} 条币种不同的记录`));
+     for(const item of [...row.tradeEvidence,...row.currencyConflicts])evidence.append(node('p',`${item.sourceName} · ${item.sourceId} · ${item.kind==='buy'?'买入':'卖出'} ${item.quantity} · ${item.currency} · 发生 ${item.at} · 确认 ${item.confirmedAt} · Hash ${item.recordHash}`));card.append(evidence);}
+    list.append(card);
+   }if(!list.childElementCount)list.append(node('p','所选版本没有可比较的持仓观察。'));cashReconcileOutput.append(list);
+   const otherRows=[...(data.otherEvidence||[]),...(data.unassignedTrades||[])];if(otherRows.length){const evidence=node('details');evidence.append(node('summary',`查看 ${otherRows.length} 条其他账单证据`));for(const item of otherRows)evidence.append(node('p',`${item.sourceName} · ${item.sourceId} · ${kinds[item.kind]||item.kind} ${item.amount} ${item.currency} · 发生 ${item.at} · 确认 ${item.confirmedAt} · Hash ${item.recordHash}`));cashReconcileOutput.append(evidence);}
+  }),reconcileOutput);reconciliation.append(cashReconcileOutput);
   const cash=node('details','',{'data-cashflow-ledger':''}),cashOutput=node('div','',{'data-cashflow-output':'','data-advanced-output':'','aria-live':'polite'}),cashForm=node('form','',{className:'mm-cashflow-form'});
   const cashSource=node('input','',{name:'cashflowSourceName',maxlength:'200',required:'required',placeholder:'例如券商账单 2026-01'}),cashId=node('input','',{name:'cashflowSourceId',maxlength:'120',required:'required',placeholder:'账单中的唯一记录 ID'}),cashKind=node('select','',{name:'cashflowKind'}),cashAmount=node('input','',{name:'cashflowAmount',type:'number',min:'0',step:'any',required:'required'}),cashCurrency=node('input','',{name:'cashflowCurrency',maxlength:'8',required:'required',placeholder:'USD / USDT'}),cashAt=node('input','',{name:'cashflowAt',required:'required',placeholder:'2026-01-15T12:30:00+08:00'}),cashMarket=node('select','',{name:'cashflowMarket'}),cashInstrument=node('input','',{name:'cashflowInstrument',maxlength:'120',placeholder:'已登记标的，例如 AAPL'}),cashQuantity=node('input','',{name:'cashflowQuantity',type:'number',min:'0',step:'any'}),cashBasis=node('select','',{name:'cashflowAmountBasis'});
   const kinds={deposit:'入金',withdrawal:'出金',fee:'费用',dividend:'股息',buy:'买入',sell:'卖出'};
@@ -79,9 +96,9 @@
   cashKind.addEventListener('change',updateCashFields);cashForm.addEventListener('submit',event=>event.preventDefault());
   function renderCash(record,title){
    cashOutput.replaceChildren(node('p',title),node('p',record.reason||'完整现金余额、真实成交和完整对账均未知。'));
-   if(record.account)cashOutput.append(node('p',`导入账户版本 ${record.account.number} · 现金流版本 ${record.revision??record.expectedRevision}`));
+   if(record.account)cashOutput.append(node('p',`账户 ${record.accountSource} / ${record.accountId} · 来源 ${record.sourceName} · 导入账户版本 ${record.account.number} · 现金流版本 ${record.revision??record.expectedRevision}`));
    const list=node('div','',{className:'mm-reconcile-list'});
-   for(const row of record.events||[]){const item=node('article','',{className:'mm-reconcile-card'});item.append(node('strong',`${kinds[row.kind]||row.kind} · ${row.amount} ${row.currency}`),node('p',`${row.at} · 来源记录 ${row.sourceId}${row.instrument?' · '+row.instrument:''}${row.quantity?' · 数量 '+row.quantity:''}`));list.append(item);}
+   for(const row of record.events||[]){const item=node('article','',{className:'mm-reconcile-card'}),basis={unknown:'口径未知',gross:'交易总额',net:'净额'};item.append(node('strong',`${kinds[row.kind]||row.kind} · ${row.amount} ${row.currency}`),node('p',`${row.at} · 来源记录 ${row.sourceId}${row.instrument?' · '+row.market+' / '+row.instrument:''}${row.quantity?' · 数量 '+row.quantity+' · '+(basis[row.amountBasis]||'口径未知'):''}`));list.append(item);}
    if(list.childElementCount)cashOutput.append(list);
    if(record.contentHash){const evidence=node('details');evidence.append(node('summary','查看内容 Hash'),node('p',record.contentHash));cashOutput.append(evidence);}
   }

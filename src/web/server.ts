@@ -66,6 +66,7 @@ import { createOptionsSurfaceRouter } from './options-surface-routes';
 import { PortfolioImportLedgerStore } from '../features/portfolio-import-ledger';
 import { createPortfolioImportLedgerRouter } from './portfolio-import-ledger-routes';
 import { CashflowLedger } from '../features/portfolio-cashflow-ledger';
+import { reconcileCashflowEvidence } from '../features/portfolio-cashflow-reconciliation';
 import { createPortfolioCashflowRouter } from './portfolio-cashflow-routes';
 import { CompanyMacroResearchStore } from '../features/company-macro-research';
 import { CompanyIndustryGraphStore } from '../features/company-industry-graph';
@@ -575,7 +576,8 @@ const cashflowLedger=new CashflowLedger(stateStore,{
   return {id:version.id,number:version.number,contentHash:version.contentHash};},
  resolve:(market,instrument)=>dataLakeCatalog.resolveInstrument(market as MarketId,instrument),
 });
-app.use('/api/research/portfolio-cashflow-ledger',createPortfolioCashflowRouter(cashflowLedger,verifyCsrfRequest));
+app.use('/api/research/portfolio-cashflow-ledger',createPortfolioCashflowRouter(cashflowLedger,verifyCsrfRequest,
+ (source,id,before,after)=>stateStore.transaction(()=>reconcileCashflowEvidence(portfolioImportLedgerStore,cashflowLedger,source,id,before,after))));
 const companyMacroResearchStore=new CompanyMacroResearchStore(stateStore,{evidence:id=>decisionIntelligenceStore.getEvidence(id)});
 const evidenceResearchAssistant=new EvidenceResearchAssistant(stateStore,{evidence:id=>decisionIntelligenceStore.getEvidence(id)});
 app.use('/api/research/advanced',createAdvancedResearchRouter({company:companyMacroResearchStore,assistant:evidenceResearchAssistant,csrfValid:verifyCsrfRequest}));

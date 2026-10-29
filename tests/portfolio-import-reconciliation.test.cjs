@@ -78,6 +78,12 @@ test('rejects a self-consistent but wrong-account observation in a saved version
   assert.throws(()=>store.reconcile('manual','main',first.id,second.id),/账户|记录/);
 }));
 
+test('rejects changed version content even when the stored content hash is recomputed',async()=>fixture(async({store,state,add})=>{
+  const version=await add([row('AAPL','2026-01-01T00:00:00Z',2,90)],0),key='portfolio-import-version:'+version.id,altered=state.get(key);
+  altered.rows[0].price=999;const {contentHash,...payload}=altered;altered.contentHash=crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex');state.set(key,altered);
+  assert.throws(()=>store.current('manual','main'),/Hash|版本/);
+}));
+
 test('confirmation rejects changed preview content even when its stored hash field is unchanged',async()=>fixture(async({store,state})=>{
   const preview=await store.preview({fileName:'positions.json',format:'json',content:JSON.stringify([row('AAPL','2026-01-01T00:00:00Z',2,90)]),accountSource:'manual',accountId:'main',expectedVersion:0});
   const key='portfolio-import-ledger:v1:'+preview.accountKey,document=state.get(key);document.previews[preview.id].accepted[0].quantity=999;state.set(key,document);

@@ -90,3 +90,18 @@ test('import comparison uses two selected server versions and displays missing e
   assert.equal(calls.length,2);assert.match(w.document.querySelector('[data-advanced-status]').textContent,/重新读取/);
  }finally{dom.window.close();}
 });
+
+test('saved bill comparison presents exact quantities and retrospective evidence without writing',async()=>{
+ const dom=new JSDOM('<div id="market-workspace-shell" data-workspace="research-lab" data-market-scope="stocks"><div id="mm-research-lab"></div></div>',{url:'http://localhost/',runScripts:'outside-only'}),w=dom.window,calls=[];
+ Object.defineProperty(w.document,'hidden',{value:false});w.mm_isLoggedIn=true;w.mm_isGuest=false;
+ w.fetch=async(url,options={})=>{calls.push({url:String(url),method:options.method||'GET'});const data=String(url).includes('/versions?')?[{id:'v1',number:1},{id:'v2',number:2}]:{reason:'证据不完整',ledgerRevision:1,byCurrency:{USD:{'buy:gross':'10','buy:net':'11',fee:'2'}},unassignedTrades:[],positions:[{market:'stocks',instrument:'stock:us:AAPL',currency:'USD',status:'partial',observedQuantityChange:'0.2',recordedTradeQuantityChange:'0.2',unexplainedQuantityChange:'0',reason:'事后账单不能证明完整',tradeEvidence:[{sourceId:'<img onerror=bad>',kind:'buy',quantity:0.2,currency:'USD',at:'2026-01-02T00:00:00Z',confirmedAt:'2026-03-01T00:00:00Z',recordHash:'a'.repeat(64),sourceName:'账单'}],currencyConflicts:[]} ]};return {ok:true,json:async()=>({success:true,data})};};
+ try{w.eval(fs.readFileSync('src/web/public/advanced-research-workspace.js','utf8'));w.document.dispatchEvent(new w.Event('DOMContentLoaded'));
+  const panel=w.document.querySelector('[data-advanced-research]'),imports=[...panel.querySelectorAll('details')].find(item=>item.querySelector('summary').textContent==='持仓文件导入账本');
+  imports.querySelector('[name=accountSource]').value='manual';imports.querySelector('[name=accountId]').value='main';
+  [...imports.querySelectorAll('button')].find(button=>button.textContent==='载入可对照版本').click();await new Promise(resolve=>setTimeout(resolve,15));
+  const button=[...imports.querySelectorAll('button')].find(item=>item.textContent==='对照已保存账单');assert.ok(button);button.click();await new Promise(resolve=>setTimeout(resolve,15));
+  const output=imports.querySelector('[data-cashflow-reconcile-output]');assert.match(output.textContent,/0\.2/);assert.match(output.textContent,/事后/);assert.match(output.textContent,/交易总额/);assert.match(output.textContent,/净额/);assert.match(output.textContent,/&lt;|<img/);assert.equal(output.querySelector('img'),null);
+  assert.ok(calls.every(call=>call.method==='GET'));assert.ok(calls.some(call=>call.url.includes('/portfolio-cashflow-ledger/reconcile?')&&call.url.includes('before=v1')&&call.url.includes('after=v2')));
+  imports.querySelector('[name=accountId]').value='other';imports.querySelector('[name=accountId]').dispatchEvent(new w.Event('input',{bubbles:true}));assert.equal(output.textContent,'');
+ }finally{dom.window.close();}
+});

@@ -136,7 +136,8 @@ export class PortfolioImportLedgerStore {
   if(!/^portfolio_import_[a-f0-9]{64}$/.test(id))throw Error('导入版本ID无效');
   const row=this.state.get<LedgerVersion>('portfolio-import-version:'+id);
   if(!row||row.id!==id||row.version!==1){throw Error('导入版本不存在或损坏');}
-  const {contentHash,...payload}=row;if(contentHash!==digest(payload)||row.rawHashes.length!==row.rows.length)throw Error('导入版本Hash不可核验');
+  const {contentHash,...payload}=row,{id:_id,...versionPayload}=payload;
+  if(contentHash!==digest(payload)||id!=='portfolio_import_'+digest(versionPayload)||row.rawHashes.length!==row.rows.length)throw Error('导入账户版本Hash或ID不可核验');
   return structuredClone(row);
  }
  current(accountSource:string,accountId:string){
