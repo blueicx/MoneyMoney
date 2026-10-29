@@ -1,5 +1,6 @@
 import {createHash,randomUUID} from 'node:crypto';
 import type {SQLiteStateStore} from '../storage/sqlite-state';
+import {parseEvidenceTimestamp} from '../utils/evidence-time';
 
 type State=Pick<SQLiteStateStore,'get'|'set'|'transaction'|'health'|'appendAudit'>;
 type Kind='deposit'|'withdrawal'|'fee'|'dividend'|'buy'|'sell';
@@ -17,16 +18,6 @@ const recordKey=(id:string)=>'portfolio-cashflow-record:v1:'+id;
 const validKey=(key:string)=>typeof key==='string'&&/^[A-Za-z0-9._:-]{8,128}$/.test(key)&&!['__proto__','constructor','prototype'].includes(key);
 const allowedKinds:Kind[]=['deposit','withdrawal','fee','dividend','buy','sell'];
 const reason='仅记录用户提供的账单证据及各币种分类小计，不代表完整现金余额、实际成交、收益或已完成对账；没有修改执行账户。';
-function eventTime(value:unknown):number {
- if(typeof value!=='string')return NaN;
- const parts=/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,3})?(?:Z|([+-])(\d{2}):(\d{2}))$/.exec(value);
- if(!parts)return NaN;
- const [,yearText,monthText,dayText,hourText,minuteText,secondText,,offsetHourText,offsetMinuteText]=parts;
- const year=Number(yearText),month=Number(monthText),day=Number(dayText),hour=Number(hourText),minute=Number(minuteText),second=Number(secondText);
- const leap=year%4===0&&(year%100!==0||year%400===0),days=[31,leap?29:28,31,30,31,30,31,31,30,31,30,31];
- if(month<1||month>12||day<1||day>days[month-1]||hour>23||minute>59||second>59||Number(offsetHourText||0)>23||Number(offsetMinuteText||0)>59)return NaN;
- return Date.parse(value);
-}
 
 /** Versioned user-supplied evidence only. Never applies a cash flow or an order to a paper account. */
 export class CashflowLedger {
@@ -100,7 +91,7 @@ export class CashflowLedger {
    if(!item||typeof item!=='object'||Array.isArray(item)||Object.keys(item).some(field=>!['sourceId','kind','amount','currency','at','market','instrument','quantity','amountBasis'].includes(field)))throw Error('现金流记录字段无效');
    const sourceId=typeof item.sourceId==='string'?item.sourceId.trim():'',kind=item.kind as Kind,currency=typeof item.currency==='string'?item.currency.trim().toUpperCase():'';
    if(!sourceId||sourceId.length>120||seen.has(sourceId))throw Error('来源记录 ID 无效或重复');seen.add(sourceId);
-   const at=eventTime(item.at);if(!Number.isFinite(at)||at>this.now())throw Error('现金流时间无效、缺少时区或位于未来');
+   const at=parseEvidenceTimestamp(item.at);if(!Number.isFinite(at)||at>this.now())throw Error('现金流时间无效、缺少时区或位于未来');
    if(!allowedKinds.includes(kind)||!/^[A-Z]{3,8}$/.test(currency)||typeof item.amount!=='number'||!Number.isFinite(item.amount)||item.amount<=0||item.amount>1e15)throw Error('类型、币种或金额无效');
    const needsInstrument=['buy','sell','dividend'].includes(kind),isTrade=kind==='buy'||kind==='sell';let instrument:string|undefined,market:string|undefined;
    if(needsInstrument){market=String(item.market||'');if(!['stocks','options','crypto','prediction'].includes(market)||typeof item.instrument!=='string'||!item.instrument.trim())throw Error('市场或标的身份无效');instrument=this.deps.resolve(market,item.instrument)?.id;if(!instrument)throw Error('标的身份未登记');}

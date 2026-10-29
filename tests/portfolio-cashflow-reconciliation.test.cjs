@@ -35,6 +35,11 @@ test('missing and cross-currency activity stay unknown rather than becoming zero
  const row=reconcile(imports,cash,'manual','main',before.id,after.id).positions[0];assert.equal(row.recordedTradeQuantityChange,null);assert.equal(row.unexplainedQuantityChange,null);assert.equal(row.status,'unknown');assert.equal(row.currencyConflicts.length,1);
 }));
 
+test('date-only position observations cannot be matched to exact-time trade activity',async()=>fixture(async({imports,cash,addVersion,addEvidence})=>{
+ const before=await addVersion(2,'2026-01-01T00:00:00Z',0),after=await addVersion(3,'2026-01-10',1);addEvidence([activity('buy','buy','2026-01-05T00:00:00Z',1)],after);
+ const row=reconcile(imports,cash,'manual','main',before.id,after.id).positions[0];assert.equal(row.status,'unknown');assert.equal(row.recordedTradeQuantityChange,null);assert.match(row.reason,/时间|时区/);
+}));
+
 test('uses decimal quantity arithmetic and retains confirmation time for retrospective evidence',async()=>fixture(async({imports,cash,addVersion,addEvidence})=>{
  const before=await addVersion(0.1,'2026-01-01T00:00:00Z',0),after=await addVersion(0.3,'2026-01-10T00:00:00Z',1);
  addEvidence([activity('small','buy','2026-01-02T00:00:00Z',0.2)],after);

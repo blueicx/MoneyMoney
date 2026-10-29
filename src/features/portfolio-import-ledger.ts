@@ -1,6 +1,7 @@
 import {createHash,randomUUID} from 'node:crypto';
 import type {SQLiteStateStore} from '../storage/sqlite-state';
 import type {MarketId} from './research-contracts';
+import {parseEvidenceDate,parseEvidenceTimestamp} from '../utils/evidence-time';
 
 type State=Pick<SQLiteStateStore,'get'|'set'|'transaction'|'health'|'appendAudit'>;
 
@@ -169,7 +170,8 @@ export class PortfolioImportLedgerStore {
       const market=String((raw as any).market||'').trim(),instrumentInput=String((raw as any).instrument||'').trim(),currency=String((raw as any).currency||'').trim().toUpperCase();
       if(!['stocks','crypto','options','prediction'].includes(market)||!/^[A-Z]{3,8}$/.test(currency))throw Error('市场或币种无效');
       const ref=this.deps.resolve(market,instrumentInput);if(!ref)throw Error('标的身份未登记');
-      const asOf=new Date(String((raw as any).asOf||'')).toISOString();if(Date.parse(asOf)>this.now())throw Error('持仓时点位于未来');
+      const rawAsOf=(raw as any).asOf,time=Number.isFinite(parseEvidenceTimestamp(rawAsOf))?parseEvidenceTimestamp(rawAsOf):parseEvidenceDate(rawAsOf);
+      if(!Number.isFinite(time))throw Error('持仓时间无效或缺少时区');if(time>this.now())throw Error('持仓时点位于未来');const asOf=new Date(time).toISOString();
       const quantity=Number((raw as any).quantity),averageCost=Number((raw as any).averageCost),price=Number((raw as any).price),fees=Number((raw as any).fees??0);
       if(![quantity,averageCost,price,fees].every(Number.isFinite)||quantity<=0||quantity>1e12||averageCost<=0||price<=0||fees<0||fees>1e12)throw Error('数量、成本、价格或费用无效');
       const rawSource=String((raw as any).accountSource||accountSource).trim(),rawId=String((raw as any).accountId||accountId).trim();if(rawSource!==accountSource||rawId!==accountId)throw Error('文件账户身份与预览账户不一致');
@@ -207,6 +209,11 @@ export class PortfolioImportLedgerStore {
     if(!preview.accepted.length)throw Error('预览没有可写入的有效记录');
     const source=this.state.get<LedgerVersion['source']>(sourceKey(preview.id));
     if(!source||source.fileName!==preview.fileName||source.fileHash!==preview.fileHash||source.format!=='csv'&&source.format!=='json'||typeof source.content!=='string'||createHash('sha256').update(source.content).digest('hex')!==preview.fileHash)throw Error('导入原始文件证据缺失或已变化，请重新预览');
+    let sourceRows:unknown;try{sourceRows=source.format==='json'?JSON.parse(source.content):rowsFromCsv(source.content);}catch{throw Error('导入原始文件无法解析，请重新预览');}
+    if(!Array.isArray(sourceRows)||sourceRows.length>5000)throw Error('导入原始记录无法核验');
+    const sourceByHash=new Map(sourceRows.map(raw=>[digest(raw),raw]));
+    for(const row of preview.accepted){const raw=sourceByHash.get(row.rawHash) as any,original=raw&&typeof raw==='object'&&!Array.isArray(raw)?raw.asOf:null,full=parseEvidenceTimestamp(original),date=parseEvidenceDate(original),time=Number.isFinite(full)?full:date;
+     if(!Number.isFinite(time)||new Date(time).toISOString()!==row.asOf)throw Error('导入原始时间、日期或时区无法核验，请重新预览');}
     if(d.versions.length>=100)throw Error('导入账本已有100个版本，保留历史且不覆盖');
     const number=d.currentVersion+1,previous=d.currentHash?this.readVersion(d.currentHash):null;
     const payload={version:1 as const,accountKey:key,accountSource:preview.accountSource,accountId:preview.accountId,number,previousVersionId:previous?.id||null,previousHash:d.currentHash,action:'import' as const,fileName:preview.fileName,fileHash:preview.fileHash,asOf:preview.asOf,rows:previous?[...previous.rows,...preview.accepted]:preview.accepted,rawHashes:previous?[...previous.rawHashes,...preview.accepted.map(row=>row.rawHash)]:preview.accepted.map(row=>row.rawHash),source:structuredClone(source),companyActions:preview.companyActions,previewHash:preview.previewHash,createdAt:new Date(this.now()).toISOString(),reason:'用户确认的独立研究导入版本；原文件、逐行Hash和冻结公司行动证据随版本保存，未写入执行账本'};
@@ -240,6 +247,24 @@ export class PortfolioImportLedgerStore {
   const before=this.readVersion(beforeId),after=this.readVersion(afterId);
   if(before.accountKey!==key||after.accountKey!==key||before.accountSource!==source||after.accountSource!==source||before.accountId!==account||after.accountId!==account)throw Error('账户版本身份不一致');
   if(!Number.isSafeInteger(before.number)||!Number.isSafeInteger(after.number)||before.number>=after.number)throw Error('请选择按时间顺序排列的两个不同版本');
+  type TimeEvidence={status:'verified'|'unknown';original:string|null;reason:string};
+  const beforeIndex=doc.versions.indexOf(beforeId),afterIndex=doc.versions.indexOf(afterId);if(beforeIndex<0||afterIndex<=beforeIndex)throw Error('导入账户版本目录顺序不一致');
+  const proofs=new Map<string,{proof:TimeEvidence;index:number}>();
+  for(const [index,versionId] of doc.versions.slice(0,afterIndex+1).entries()){
+   const version=this.readVersion(versionId);
+   if(version.accountKey!==key||version.accountSource!==source||version.accountId!==account)throw Error('导入账户版本身份不一致');
+   const file=version.source;
+   if(!file||typeof file.content!=='string'||typeof file.fileHash!=='string'||file.fileHash!==version.fileHash||createHash('sha256').update(file.content).digest('hex')!==file.fileHash)continue;
+   let rawRows:unknown;
+   try{rawRows=file.format==='json'?JSON.parse(file.content):file.format==='csv'?rowsFromCsv(file.content):null;}catch{continue;}
+   if(!Array.isArray(rawRows)||rawRows.length>5000)continue;
+   const retainedHashes=new Set(version.rawHashes);
+   for(const raw of rawRows){
+    const hash=digest(raw);if(!retainedHashes.has(hash)||proofs.has(hash))continue;
+    const original=raw&&typeof raw==='object'&&!Array.isArray(raw)&&typeof (raw as any).asOf==='string'?(raw as any).asOf:null,time=parseEvidenceTimestamp(original);
+    proofs.set(hash,{index,proof:Number.isFinite(time)?{status:'verified',original,reason:'来源原始行提供了有效日期和时区'}:{status:'unknown',original,reason:'原始行缺少可核验的完整日期、时间或时区'}});
+   }
+  }
   const identity=(row:ImportedPortfolioRow)=>JSON.stringify([row.market,row.instrument,row.currency]);
   const latest=(rows:ImportedPortfolioRow[])=>{
    const result=new Map<string,{row:ImportedPortfolioRow;ambiguous:boolean}>();
@@ -252,17 +277,19 @@ export class PortfolioImportLedgerStore {
    return result;
   };
   const left=latest(before.rows),right=latest(after.rows),keys=[...new Set([...left.keys(),...right.keys()])].sort();
-  const projection=(row:ImportedPortfolioRow|undefined)=>row?{id:row.id,asOf:row.asOf,quantity:row.quantity,price:row.price,averageCost:row.averageCost,fees:row.fees,rawHash:row.rawHash}:null;
+  const timeEvidence=(row:ImportedPortfolioRow,maxIndex:number):TimeEvidence=>{const found=proofs.get(row.rawHash),proof=found&&found.index<=maxIndex?found.proof:null;if(proof?.status==='verified')return parseEvidenceTimestamp(proof.original)===Date.parse(row.asOf)?proof:{status:'unknown',original:proof.original,reason:'原始来源时间与保存的观察时间不一致'};return proof||{status:'unknown',original:null,reason:'未找到该版本或更早版本的可核验原始来源行'};};
+  const projection=(row:ImportedPortfolioRow|undefined,index:number)=>row?{id:row.id,asOf:row.asOf,quantity:row.quantity,price:row.price,averageCost:row.averageCost,fees:row.fees,rawHash:row.rawHash,timeEvidence:timeEvidence(row,index)}:null;
   const positions=keys.map(id=>{
    const a=left.get(id),b=right.get(id),row=(b||a)!.row;
    let reason='';
    if(a?.ambiguous||b?.ambiguous)reason='同一标的、币种和时点存在冲突记录，无法比较';
    else if(!a||!b)reason='缺少一侧同币种的明确持仓观察，不按零持仓补齐';
+   else if(timeEvidence(a.row,beforeIndex).status!=='verified'||timeEvidence(b.row,afterIndex).status!=='verified')reason='原始来源时间或时区证据缺失或不一致，不能比较观察窗口';
    else if(Date.parse(b.row.asOf)<=Date.parse(a.row.asOf))reason='后一个版本没有更新的同币种观察，旧记录不代表最新持仓';
    const quantityChange=reason?null:b!.row.quantity-a!.row.quantity;
    if(quantityChange!==null&&!Number.isFinite(quantityChange))reason='数量差异超出可计算范围';
    const valueChange=!reason&&['stocks','crypto'].includes(row.market)?b!.row.quantity*b!.row.price-a!.row.quantity*a!.row.price:null;
-   return {market:row.market,instrument:row.instrument,currency:row.currency,status:reason?'unknown':'comparable',reason:reason||'同一标的和币种的两次已保存观察；数量变化不等于成交',before:projection(a?.row),after:projection(b?.row),quantityChange:reason?null:quantityChange,marketValueChange:valueChange!==null&&Number.isFinite(valueChange)?valueChange:null,
+   return {market:row.market,instrument:row.instrument,currency:row.currency,status:reason?'unknown':'comparable',reason:reason||'同一标的和币种的两次已保存观察；数量变化不等于成交',before:projection(a?.row,beforeIndex),after:projection(b?.row,afterIndex),quantityChange:reason?null:quantityChange,marketValueChange:valueChange!==null&&Number.isFinite(valueChange)?valueChange:null,
     valueReason:!reason&&['stocks','crypto'].includes(row.market)&&valueChange!==null&&Number.isFinite(valueChange)?'观察市值差，不等于收益或现金流':'缺少可比观察、合约单位或可计算数值，市值差未知'};
   });
   return {dataStatus:'partial',executionEnabled:false,versions:{before:{id:before.id,number:before.number,contentHash:before.contentHash},after:{id:after.id,number:after.number,contentHash:after.contentHash}},positions,

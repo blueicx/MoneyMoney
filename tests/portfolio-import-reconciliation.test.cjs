@@ -44,6 +44,57 @@ test('does not compare currencies or reverse the selected version order',async()
   assert.throws(()=>store.reconcile('manual','main',first.id,first.id),/顺序/);
 }));
 
+test('new imports reject invalid or unzoned timestamps while retaining valid explicit offsets',async()=>fixture(async({store})=>{
+  for(const at of ['2025-02-30T00:00:00Z','2025-02-29T00:00:00Z','2026-01-01T24:00:00Z','2026-01-01T12:00:00']){
+    const p=await store.preview({fileName:'positions.json',format:'json',content:JSON.stringify([row('AAPL',at,2,90)]),accountSource:'manual',accountId:'main',expectedVersion:0});
+    assert.equal(p.accepted.length,0,at);assert.match(p.rejected[0].reason,/时间|时区|日期/,at);
+  }
+  const valid=await store.preview({fileName:'positions.json',format:'json',content:JSON.stringify([row('AAPL','2024-02-29T23:30:00+05:30',2,90)]),accountSource:'manual',accountId:'main',expectedVersion:0});
+  assert.equal(valid.accepted[0].asOf,'2024-02-29T18:00:00.000Z');
+}));
+
+test('comparison verifies original source timestamps and keeps date-only observations unknown',async()=>fixture(async({store,add})=>{
+  const first=await add([row('AAPL','2026-01-01T08:00:00+08:00',2,90)],0),second=await add([row('AAPL','2026-01-02T00:00:00Z',3,100)],1);
+  const comparable=store.reconcile('manual','main',first.id,second.id).positions[0];assert.equal(comparable.status,'comparable');assert.equal(comparable.before.timeEvidence.status,'verified');assert.equal(comparable.before.timeEvidence.original,'2026-01-01T08:00:00+08:00');
+  const third=await add([row('AAPL','2026-01-03',4,110)],2),unknown=store.reconcile('manual','main',second.id,third.id).positions[0];
+  assert.equal(unknown.status,'unknown');assert.equal(unknown.quantityChange,null);assert.match(unknown.reason,/时间|日期|时区/);assert.equal(unknown.after.timeEvidence.status,'unknown');
+}));
+
+test('an existing legacy preview with an invalid original time cannot be newly confirmed',async()=>fixture(async({store,state})=>{
+  const p=await store.preview({fileName:'positions.json',format:'json',content:JSON.stringify([row('AAPL','2026-01-01T00:00:00Z',2,90)]),accountSource:'manual',accountId:'main',expectedVersion:0});
+  const key='portfolio-import-source:v1:'+p.id,source=state.get(key),raw=JSON.parse(source.content);raw[0].asOf='2025-02-30T00:00:00Z';source.content=JSON.stringify(raw);source.fileHash=crypto.createHash('sha256').update(source.content).digest('hex');state.set(key,source);
+  const docKey='portfolio-import-ledger:v1:'+p.accountKey,doc=state.get(docKey),preview=doc.previews[p.id];preview.fileHash=source.fileHash;preview.accepted[0].rawHash=crypto.createHash('sha256').update(JSON.stringify(raw[0])).digest('hex');
+  const {id,previewHash,...payload}=preview;preview.previewHash=crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex');state.set(docKey,doc);
+  assert.throws(()=>store.commit({previewId:p.id,previewHash:preview.previewHash,expectedVersion:0,requestId:crypto.randomUUID(),acknowledge:true}),/时间|时区|日期/);
+}));
+
+test('comparison cannot use a normalized timestamp when the original source row is missing',async()=>fixture(async({store,state,add})=>{
+  const first=await add([row('AAPL','2026-01-01T00:00:00Z',2,90)],0),second=await add([row('AAPL','2026-01-02T00:00:00Z',3,100)],1);
+  const old=state.get('portfolio-import-version:'+second.id),sourceContent='[]',sourceHash=crypto.createHash('sha256').update(sourceContent).digest('hex');old.source.content=sourceContent;old.source.fileHash=sourceHash;old.fileHash=sourceHash;
+  const {contentHash,id,...payload}=old,newId='portfolio_import_'+crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex'),replacement={...payload,id:newId};replacement.contentHash=crypto.createHash('sha256').update(JSON.stringify(replacement)).digest('hex');state.set('portfolio-import-version:'+newId,replacement);
+  const docKey='portfolio-import-ledger:v1:'+second.accountKey,doc=state.get(docKey);doc.currentHash=newId;doc.versions[1]=newId;state.set(docKey,doc);
+  const result=store.reconcile('manual','main',first.id,newId).positions[0];assert.equal(result.status,'unknown');assert.equal(result.after.timeEvidence.status,'unknown');assert.match(result.reason,/时间|来源|证据/);
+}));
+
+test('CSV timestamp proof uses the actual source row and detects mismatched saved timestamps',async()=>fixture(async({store,state})=>{
+  const csv=(at,quantity)=>`market,instrument,currency,quantity,averageCost,price,fees,asOf\nstocks,AAPL,USD,${quantity},80,90,0,${at}\n`;
+  async function addCsv(content,expectedVersion){const p=await store.preview({fileName:'positions.csv',format:'csv',content,accountSource:'manual',accountId:'main',expectedVersion});return store.commit({previewId:p.id,previewHash:p.previewHash,expectedVersion,requestId:crypto.randomUUID(),acknowledge:true});}
+  const first=await addCsv(csv('2026-01-01T01:00:00+01:00',2),0),second=await addCsv(csv('2026-01-02T00:00:00Z',3),1);
+  assert.equal(store.reconcile('manual','main',first.id,second.id).positions[0].before.timeEvidence.status,'verified');
+  const old=state.get('portfolio-import-version:'+second.id);old.rows.at(-1).asOf='2026-01-03T00:00:00.000Z';const {contentHash,id,...payload}=old,newId='portfolio_import_'+crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex'),replacement={...payload,id:newId};replacement.contentHash=crypto.createHash('sha256').update(JSON.stringify(replacement)).digest('hex');state.set('portfolio-import-version:'+newId,replacement);
+  const docKey='portfolio-import-ledger:v1:'+second.accountKey,doc=state.get(docKey);doc.currentHash=newId;doc.versions[1]=newId;state.set(docKey,doc);
+  const result=store.reconcile('manual','main',first.id,newId).positions[0];assert.equal(result.status,'unknown');assert.equal(result.after.timeEvidence.status,'unknown');assert.match(result.after.timeEvidence.reason,/不一致/);
+}));
+
+test('a source row with the same hash from a later import cannot prove an earlier missing observation',async()=>fixture(async({store,state,add})=>{
+  const first=await add([row('AAPL','2026-01-01T00:00:00Z',2,90)],0),second=await add([row('AAPL','2026-01-02T00:00:00Z',3,100)],1);
+  async function replaceVersion(version,mutate){const old=state.get('portfolio-import-version:'+version.id);mutate(old);const {contentHash,id,...payload}=old,newId='portfolio_import_'+crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex'),replacement={...payload,id:newId};replacement.contentHash=crypto.createHash('sha256').update(JSON.stringify(replacement)).digest('hex');state.set('portfolio-import-version:'+newId,replacement);return newId;}
+  const fakeFirst=await replaceVersion(first,old=>{old.source.content='[]';old.source.fileHash=crypto.createHash('sha256').update('[]').digest('hex');old.fileHash=old.source.fileHash;});
+  const fakeSecond=await replaceVersion(second,old=>{old.previousVersionId=fakeFirst;old.previousHash=state.get('portfolio-import-version:'+fakeFirst).contentHash;old.source.content=JSON.stringify([row('AAPL','2026-01-01T00:00:00Z',2,90),row('AAPL','2026-01-02T00:00:00Z',3,100)]);old.source.fileHash=crypto.createHash('sha256').update(old.source.content).digest('hex');old.fileHash=old.source.fileHash;});
+  const key='portfolio-import-ledger:v1:'+second.accountKey,doc=state.get(key);doc.versions=[fakeFirst,fakeSecond];doc.currentHash=fakeSecond;state.set(key,doc);
+  const result=store.reconcile('manual','main',fakeFirst,fakeSecond).positions[0];assert.equal(result.before.timeEvidence.status,'unknown');assert.equal(result.status,'unknown');
+}));
+
 test('rejects cross-account, unknown and tampered versions',async()=>fixture(async({store,state,add})=>{
   const first=await add([row('AAPL','2026-01-01T00:00:00Z',2,90)],0);
   const second=await add([row('AAPL','2026-01-02T00:00:00Z',3,100)],1);
