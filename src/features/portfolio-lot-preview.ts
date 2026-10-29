@@ -17,6 +17,7 @@ export function previewPortfolioLots(imports:PortfolioImportLedgerStore,cash:Cas
  const comparison=reconcileCashflowEvidence(imports,cash,input.accountSource,input.accountId,input.beforeId,input.afterId,corrections);
  if(comparison.ledgerRevision!==input.ledgerRevision||comparison.correctionRevision!==input.correctionRevision)throw Error('账单或修正版本已变化，请重新对照');
  if(comparison.contentHash!==input.reconciliationHash)throw Error('持仓对照证据Hash已变化，请重新对照');
+ const current=imports.current(input.accountSource,input.accountId).version;if(!current)throw Error('导入账户版本不可核验');const accountVersion={id:current.id,number:current.number,contentHash:current.contentHash};
  const observations=imports.reconcile(input.accountSource,input.accountId,input.beforeId,input.afterId);
  const rows=observations.positions.filter(row=>row.market===input.market&&row.instrument===input.instrument&&row.currency===input.currency);
  if(rows.length!==1||!rows[0].after)throw Error('所选标的和币种缺少明确的较晚持仓观察');
@@ -40,6 +41,6 @@ export function previewPortfolioLots(imports:PortfolioImportLedgerStore,cash:Cas
  const unexplainedQuantity=comparable?decimalSum([{value:observation.quantity,sign:1},...selectedLots.map(item=>({value:item.remainingQuantity,sign:-1 as const}))]):null;
  const status=comparable?'partial' as const:'unknown' as const;
  const reason=(!timeVerified?`持仓观察不能可靠比较：${rows[0].reason}；数量差异未知。`:selectedLots.some(item=>item.eligible===null)?'买入记录与持仓观察在同一时间，先后顺序未知，数量差异未知。':'以已核验时点的持仓观察对照用户输入的剩余数量假设。')+' 账单是用户提供的证据；未自动分配卖出、推断完整批次、公司行动、成本或真实成交。';
- const body={version:1,accountSource:input.accountSource,accountId:input.accountId,versions:comparison.versions,market:input.market,instrument:input.instrument,currency:input.currency,ledgerRevision:comparison.ledgerRevision,correctionRevision:comparison.correctionRevision,reconciliationHash:comparison.contentHash,observation,candidates,selectedLots,assumedQuantity,unexplainedQuantity,status,realizedPnl:null,executionEnabled:false as const,reason};
- return {...body,contentHash:digest(body)};
+ const body={version:1,accountSource:input.accountSource,accountId:input.accountId,accountVersion,versions:comparison.versions,market:input.market,instrument:input.instrument,currency:input.currency,ledgerRevision:comparison.ledgerRevision,correctionRevision:comparison.correctionRevision,reconciliationHash:comparison.contentHash,observation,candidateHash:digest(candidates),selectedLots,assumedQuantity,unexplainedQuantity,status,realizedPnl:null,executionEnabled:false as const,reason};
+ return {...body,candidates,contentHash:digest(body)};
 }
