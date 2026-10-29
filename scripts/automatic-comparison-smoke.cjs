@@ -78,6 +78,10 @@ async function main(){let browser;try{
  const panel=page.locator('#mm-automatic-comparison');await panel.waitFor({state:'visible'});await page.waitForFunction(()=>document.getElementById('mm-automatic-comparison')?.textContent.includes('NVDA'));
  assert.match(await panel.locator('[data-auto-diagnostics]').innerText(),/共同快照已保存并通过 Hash 校验/);
  assert.match(await panel.locator('[data-auto-diagnostics]').innerText(),/不代表成交/);
+ assert.match(await panel.locator('[data-auto-diagnostics]').innerText(),/可采取的下一步/);
+ page.once('dialog',dialog=>dialog.dismiss());await panel.locator('[data-pause]').click();
+ const afterCancelledResume=(await (await page.request.get(base+'/api/ai-runners/comparisons/automatic')).json()).data.groups.find(row=>row.market==='stocks');
+ assert.equal(afterCancelledResume.paused,true,'取消恢复确认不得改变调度');
  assert.ok(!(await panel.innerText()).includes('BTCUSDT'));
  assert.ok((await panel.innerText()).includes('模型来源：手动指定后冻结'),'管理员界面应展示模型来源');
  const themes=[];for(const theme of ['light','dark','money']){

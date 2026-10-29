@@ -80,3 +80,24 @@ test('verified stage evidence is displayed only for the matching latest round',a
  assert.match(w.document.querySelector('[data-auto-diagnostics]').textContent,/快照已核验/);assert.match(w.document.querySelector('[data-auto-diagnostics]').textContent,/不代表成交/);
  payload.diagnostics.stocks.roundId='other';await w.MoneyMoneyAutomaticComparison.refresh('stocks');assert.doesNotMatch(w.document.querySelector('[data-auto-diagnostics]').textContent,/快照已核验/);dom.window.close();
 });
+test('current quota and schedule explain the next read-only step without treating old history as current',async()=>{
+ const dom=new JSDOM('<div id="paper-tab" class="active"><div id="ai-runners-list"></div></div>',{url:'https://example.com',runScripts:'outside-only',pretendToBeVisual:true}),w=dom.window;
+ const payload={success:true,featureEnabled:true,budget:{remaining:1,day:'2026-10-29'},data:{enabled:true,groups:[{market:'stocks',groupId:'new',model:'provider/m',instruments:['MU'],excluded:[],paused:false}],history:[{id:'old-round',market:'stocks',groupId:'old',at:'2026-10-28T16:00:00Z',instrument:'SNDK',status:'waiting',reason:'观察快照 Hash 不一致'}]}};
+ let calls=0;w.mm_isGuest=false;w.fetch=async()=>{calls++;return {ok:true,json:async()=>payload};};w.eval(fs.readFileSync(path.join(__dirname,'../src/web/public/automatic-comparison.js'),'utf8'));
+ await w.MoneyMoneyAutomaticComparison.refresh('stocks');const diag=w.document.querySelector('[data-auto-diagnostics]');
+ assert.match(diag.textContent,/本轮需要 2 次/);assert.match(diag.textContent,/2026-10-30 00:00 UTC/);assert.match(diag.textContent,/旧对照组/);assert.doesNotMatch(diag.textContent,/当前原因：观察快照/);assert.equal(calls,1);
+ payload.data.groups[0].paused=true;await w.MoneyMoneyAutomaticComparison.refresh('stocks');const updated=w.document.querySelector('[data-auto-diagnostics]');assert.match(updated.textContent,/恢复此市场/);assert.match(updated.textContent,/需要确认/);dom.window.close();
+});
+test('a matching failed quote gate suggests inspecting evidence without promising an execution',async()=>{
+ const dom=new JSDOM('<div id="paper-tab" class="active"><div id="ai-runners-list"></div></div>',{url:'https://example.com',runScripts:'outside-only',pretendToBeVisual:true}),w=dom.window;
+ const payload={success:true,featureEnabled:true,budget:{remaining:24,day:'2026-10-29'},data:{enabled:true,groups:[{market:'stocks',groupId:'g',model:'m',instruments:['MU'],excluded:[],paused:false}],history:[{id:'r',market:'stocks',groupId:'g',at:'2026-10-29T10:00:00Z',instrument:'MU',status:'waiting'}]},diagnostics:{stocks:{roundId:'r',quote:{status:'failed',reason:'报价已过期'}}}};
+ w.mm_isGuest=false;w.fetch=async()=>({ok:true,json:async()=>payload});w.eval(fs.readFileSync(path.join(__dirname,'../src/web/public/automatic-comparison.js'),'utf8'));await w.MoneyMoneyAutomaticComparison.refresh('stocks');
+ const diag=w.document.querySelector('[data-auto-diagnostics]');assert.match(diag.textContent,/检查报价来源和时间/);assert.match(diag.textContent,/不代表产生模拟成交/);assert.doesNotMatch(diag.textContent,/必定|自动重试/);dom.window.close();
+});
+test('resuming a paused comparison requires confirmation and cancellation leaves the scheduler untouched',async()=>{
+ const dom=new JSDOM('<div id="paper-tab" class="active"><div id="ai-runners-list"></div></div>',{url:'https://example.com',runScripts:'outside-only',pretendToBeVisual:true}),w=dom.window;
+ const payload={success:true,featureEnabled:true,budget:{remaining:24},data:{enabled:true,groups:[{market:'stocks',groupId:'g',model:'m',instruments:['MU'],excluded:[],paused:true}],history:[]}};let posts=0,allow=false;
+ w.mm_isGuest=false;w.confirm=()=>allow;w.fetch=async(url,options)=>{if(options?.method==='POST')posts++;return {ok:true,json:async()=>payload};};w.eval(fs.readFileSync(path.join(__dirname,'../src/web/public/automatic-comparison.js'),'utf8'));await w.MoneyMoneyAutomaticComparison.refresh('stocks');
+ w.document.querySelector('[data-pause]').click();await new Promise(resolve=>setImmediate(resolve));assert.equal(posts,0);
+ allow=true;w.document.querySelector('[data-pause]').click();await new Promise(resolve=>setImmediate(resolve));assert.equal(posts,1);dom.window.close();
+});
