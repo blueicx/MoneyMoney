@@ -66,3 +66,10 @@
 - 保留旧预览及确认记录的原始内容和 Hash；没有分类字段的历史记录在接口和界面显示小计口径未知。旧 `subtotals` 字段依旧存在于历史原件中，不能把它视作已核验金额；新接口的 `subtotalsOmitted` 说明未输出旧小计的原因。
 - 定向测试 43/43、构建和隔离浏览器检查通过；浏览器覆盖实际预览、未知口径提示、访客拒绝、三主题及 375/390/1003/1440px，工件 `C:\Users\blueice\AppData\Local\Temp\mm-eight-expansions-browser-cFsr52`。串行全量回归 491 文件、2428 项通过，0 失败、0 取消、0 跳过、退出码 0；日志 `E:\MYC\mm-cashflow-subtotal-final-regression.log`，SHA-256 `84E19CDD6AB8DA768C4AAEE6E55766166D1019FC9E87C303F2747AD25187EF9F`。
 - 本次未更改 `data/moneymoney.sqlite` 或 `data/research.db` 的当前 Hash。预览内容和索引之间的额外绑定、持仓批次及后续总计划仍待完成；本切片未推送或部署，性能与 24 小时连续运行保持独立未通过。
+
+## 现金流预览的索引绑定
+
+- 新预览在独立索引保留预览内容 Hash；首次确认要求索引唯一且与内容一致，因此预览内容单独被改写、重新计算自身 Hash 或索引缺失时拒绝写入。该校验并非签名，不能证明同时被修改的存储整体未遭篡改。
+- 旧待确认预览缺少独立索引 Hash 时，需要使用新请求重新预览；旧已确认记录和确认幂等重试保留，旧已确认预览重试还需匹配确认记录的原始预览 Hash。旧证据不做迁移或重写。
+- 隔离定向测试 47/47、类型检查、构建及真实应用浏览器检查通过；覆盖篡改、索引缺失、旧版兼容、明确确认、版本冲突、三主题、四宽度、触屏及访客权限，浏览器工件 `C:\Users\blueice\AppData\Local\Temp\mm-eight-expansions-browser-swmRFc`。串行全量回归 491 文件、2432 项通过，0 失败、0 取消、0 跳过、退出码 0；日志 `E:\MYC\mm-cashflow-preview-binding-regression.log`，SHA-256 `BADB426F26809C203C01F1A8684555F5E94D5402EDB6A54B98AF903859E4FAAF`。
+- 本切片尚未推送或部署；持仓批次及后续总计划仍待完成，性能与 24 小时连续运行保持独立未通过。

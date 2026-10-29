@@ -10,7 +10,7 @@ type Account={id:string;number:number;contentHash:string};
 type Dependencies={account:(source:string,id:string)=>Account|null;resolve:(market:string,instrument:string)=>{id:string}|null};
 type Preview={id:string;status:'preview';accountKey:string;accountSource:string;accountId:string;account:Account;sourceName:string;events:Event[];subtotals:Record<string,Partial<Record<Kind,number>>>;subtotalsByBasis?:Record<string,Record<string,string>>;subtotalsOmitted?:Record<string,Partial<Record<Kind,'mixed_basis'|'unknown_basis'|'precision'>>>;expectedRevision:number;createdAt:number;expiresAt:number;contentHash:string;fullCashBalance:null;executionEnabled:false;reason:string};
 type RecordRow=Omit<Preview,'status'|'createdAt'|'expiresAt'|'expectedRevision'|'contentHash'>&{status:'confirmed';revision:number;previewId:string;previewHash:string;confirmedAt:string;contentHash:string};
-type Document={version:1;accountKey:string;revision:number;records:string[];eventIds:string[];previews:Record<string,{requestHash:string;id:string;expiresAt?:number;expired?:boolean}>;confirmations:Record<string,{requestHash:string;id:string}>};
+type Document={version:1;accountKey:string;revision:number;records:string[];eventIds:string[];previews:Record<string,{requestHash:string;id:string;previewHash?:string;expiresAt?:number;expired?:boolean}>;confirmations:Record<string,{requestHash:string;id:string}>};
 const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const accountKey=(source:string,id:string)=>digest({source,id});
 const docKey=(key:string)=>'portfolio-cashflow-ledger:v1:'+key;
@@ -67,11 +67,11 @@ export class CashflowLedger {
  private reclaimPreviews(doc:Document):number {
   const confirmed=new Set(doc.records.map(id=>this.readRecord(id).previewId));let active=0;
   for(const [requestId,entry] of Object.entries(doc.previews)){
-   if(!validKey(requestId)||!entry||!/^[a-f0-9]{64}$/.test(entry.requestHash)||typeof entry.id!=='string'||!/^cashflow_preview_[a-f0-9-]{36}$/.test(entry.id)||entry.expired!==undefined&&typeof entry.expired!=='boolean')throw Error('现金流预览目录无法核验');
+   if(!validKey(requestId)||!entry||!/^[a-f0-9]{64}$/.test(entry.requestHash)||typeof entry.id!=='string'||!/^cashflow_preview_[a-f0-9-]{36}$/.test(entry.id)||entry.previewHash!==undefined&&!/^[a-f0-9]{64}$/.test(entry.previewHash)||entry.expired!==undefined&&typeof entry.expired!=='boolean')throw Error('现金流预览目录无法核验');
    if(confirmed.has(entry.id)||entry.expired)continue;
-   const preview=this.readPreview(entry.id);if(preview.accountKey!==doc.accountKey||entry.expiresAt!==undefined&&entry.expiresAt!==preview.expiresAt)throw Error('现金流预览目录与账户不一致');
+   const preview=this.readPreview(entry.id);if(preview.accountKey!==doc.accountKey||entry.expiresAt!==undefined&&entry.expiresAt!==preview.expiresAt||entry.previewHash!==undefined&&entry.previewHash!==preview.contentHash)throw Error('现金流预览索引与内容或账户不一致');
    if(this.now()>preview.expiresAt){this.state.set(previewKey(entry.id),{id:entry.id,status:'expired'});entry.expired=true;entry.expiresAt=preview.expiresAt;}
-   else active++;
+   else if(entry.previewHash)active++;
   }
   return active;
  }
@@ -121,13 +121,15 @@ export class CashflowLedger {
   return this.state.transaction(()=>{
    const doc=this.doc(key),existing=Object.prototype.hasOwnProperty.call(doc.previews,requestId)?doc.previews[requestId]:null;
    if(existing){if(existing.requestHash!==requestHash)throw Error('预览幂等键已用于其他内容');if(existing.expired)throw Error('预览已过期，请使用新的请求重新预览');const prior=this.readPreview(existing.id);
+    if(existing.previewHash!==undefined&&existing.previewHash!==prior.contentHash)throw Error('现金流预览索引与内容Hash不一致');
+    if(!existing.previewHash){const confirmed=doc.records.map(id=>this.readRecord(id)).find(record=>record.previewId===existing.id);if(!confirmed)throw Error('旧预览缺少独立索引Hash，请使用新的请求重新预览');if(confirmed.previewHash!==prior.contentHash)throw Error('现金流预览与已确认记录的Hash不一致');}
     if(prior.accountKey!==key||prior.accountSource!==source||prior.accountId!==id||prior.expectedRevision!==expectedRevision||prior.sourceName!==sourceName||JSON.stringify(prior.account)!==JSON.stringify(account)||JSON.stringify(prior.events)!==JSON.stringify(events))throw Error('预览目录与账户或内容不一致');
     if(this.now()>prior.expiresAt)throw Error('预览已过期，请使用新的请求重新预览');return prior;}
    if(doc.revision!==expectedRevision)throw Error('现金流证据版本冲突');if(doc.eventIds.some(value=>seen.has(value)))throw Error('来源记录 ID 已存在，不能重复导入');
    const activePreviews=this.reclaimPreviews(doc);
    if(activePreviews>=100||Object.keys(doc.previews).length>=20000||doc.records.length>=10000||doc.eventIds.length+events.length>10000)throw Error('现金流证据容量已满');
    const createdAt=this.now(),base={id:'cashflow_preview_'+randomUUID(),status:'preview' as const,accountKey:key,accountSource:source,accountId:id,account,sourceName,events,subtotals,subtotalsByBasis,subtotalsOmitted,expectedRevision,createdAt,expiresAt:createdAt+15*60*1000,fullCashBalance:null,executionEnabled:false as const,reason};
-   const result={...base,contentHash:digest(base)};this.state.set(previewKey(result.id),result);doc.previews[requestId]={requestHash,id:result.id,expiresAt:result.expiresAt};this.state.set(docKey(key),doc);return structuredClone(result);
+   const result={...base,contentHash:digest(base)};this.state.set(previewKey(result.id),result);doc.previews[requestId]={requestHash,id:result.id,previewHash:result.contentHash,expiresAt:result.expiresAt};this.state.set(docKey(key),doc);return structuredClone(result);
   });
  }
  confirm(previewId:string,hash:string,expectedRevision:number,requestId:string,acknowledge:boolean):RecordRow {
@@ -135,6 +137,9 @@ export class CashflowLedger {
   return this.state.transaction(()=>{
    const preview=this.readPreview(previewId),doc=this.doc(preview.accountKey),requestHash=digest({previewId,hash,expectedRevision}),prior=Object.prototype.hasOwnProperty.call(doc.confirmations,requestId)?doc.confirmations[requestId]:null;
    if(prior){if(prior.requestHash!==requestHash)throw Error('确认幂等键已用于其他内容');return this.readRecord(prior.id);}
+   const indexed=Object.values(doc.previews).filter(entry=>entry?.id===previewId);
+   if(indexed.length!==1||!indexed[0].previewHash)throw Error('预览缺少独立索引Hash，请使用新的请求重新预览');
+   if(indexed[0].previewHash!==preview.contentHash)throw Error('现金流预览索引与内容Hash不一致');
    if(preview.contentHash!==hash||preview.expectedRevision!==expectedRevision)throw Error('预览Hash或版本不一致');
    if(this.now()>preview.expiresAt)throw Error('预览已过期，请重新预览');if(doc.revision!==expectedRevision)throw Error('现金流证据版本冲突');
    const account=this.account(preview.accountSource,preview.accountId);if(account.id!==preview.account.id||account.contentHash!==preview.account.contentHash||account.number!==preview.account.number)throw Error('导入账户版本已变化');

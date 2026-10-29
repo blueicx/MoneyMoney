@@ -50,11 +50,10 @@ test('exact decimal subtotals remain available when a legacy numeric total would
  assert.equal(preview.subtotalsByBasis.USD.deposit,'0.0000001');assert.equal(preview.subtotals.USD.deposit,1e-7);
 }));
 
-test('a saved legacy preview without basis breakdown can still be confirmed unchanged',async()=>fixture(async({state,deps,now})=>{
- const store=new CashflowLedger(state,deps,now),events=[event('old-gross','buy',200),{...event('old-net','buy',50),amountBasis:'net'}],preview=store.preview({...input(),events},0,'legacy-preview-1'),key='portfolio-cashflow-preview:v1:'+preview.id,legacy=state.get(key);
+test('a saved legacy record without basis breakdown remains readable and is marked unknown',async()=>fixture(async({state,deps,now})=>{
+ const store=new CashflowLedger(state,deps,now),events=[event('old-gross','buy',200),{...event('old-net','buy',50),amountBasis:'net'}],preview=store.preview({...input(),events},0,'legacy-preview-1'),saved=store.confirm(preview.id,preview.contentHash,0,'legacy-confirm-1',true),key='portfolio-cashflow-record:v1:'+saved.id,legacy=state.get(key);
  delete legacy.subtotalsByBasis;delete legacy.subtotalsOmitted;legacy.subtotals.USD.buy=250;const {contentHash,...body}=legacy;legacy.contentHash=crypto.createHash('sha256').update(JSON.stringify(body)).digest('hex');state.set(key,legacy);
- const saved=store.confirm(legacy.id,legacy.contentHash,0,'legacy-confirm-1',true);assert.equal(saved.subtotals.USD.buy,250);assert.equal(saved.subtotalsByBasis,undefined);
- const listed=store.list('manual','main');assert.deepEqual(listed.records[0],saved);assert.equal(listed.subtotalWarnings[0].recordId,saved.id);assert.equal(listed.subtotalWarnings[0].status,'unknown');assert.match(listed.subtotalWarnings[0].reason,/口径/);
+ const listed=store.list('manual','main');assert.deepEqual(listed.records[0],legacy);assert.equal(listed.subtotalWarnings[0].recordId,legacy.id);assert.equal(listed.subtotalWarnings[0].status,'unknown');assert.match(listed.subtotalWarnings[0].reason,/口径/);
 }));
 
 test('requires distinct source IDs and rejects invalid, unsupported, future or unregistered records',async()=>fixture(async({state,deps,now})=>{
@@ -122,6 +121,32 @@ test('a failed audit rolls back confirmation and its indexes atomically',async()
 test('stored preview tampering is detected before confirmation',async()=>fixture(async({state,deps,now})=>{
  const store=new CashflowLedger(state,deps,now),p=store.preview(input(),0,'preview-request-1'),raw=state.get('portfolio-cashflow-preview:v1:'+p.id);raw.events[0].amount=999999;state.set('portfolio-cashflow-preview:v1:'+p.id,raw);
  assert.throws(()=>store.confirm(p.id,p.contentHash,0,'confirm-request-1',true),/Hash|预览/);assert.equal(store.list('manual','main').revision,0);
+}));
+
+test('rejects a rewritten preview even if its own hash is recomputed',async()=>fixture(async({state,deps,now})=>{
+ const store=new CashflowLedger(state,deps,now),p=store.preview(input(),0,'preview-request-1'),key='portfolio-cashflow-preview:v1:'+p.id,raw=state.get(key);
+ raw.events[0].amount=999999;const {contentHash,...body}=raw;raw.contentHash=crypto.createHash('sha256').update(JSON.stringify(body)).digest('hex');state.set(key,raw);
+ assert.throws(()=>store.confirm(p.id,raw.contentHash,0,'confirm-request-1',true),/预览|索引|Hash/);assert.equal(store.list('manual','main').revision,0);
+ assert.throws(()=>store.preview(input(),0,'preview-request-1'),/预览|索引|Hash/);
+}));
+
+test('requires the independent preview index before an unconfirmed write',async()=>fixture(async({state,deps,now})=>{
+ const store=new CashflowLedger(state,deps,now),p=store.preview(input(),0,'preview-request-1'),key='portfolio-cashflow-ledger:v1:'+p.accountKey,doc=state.get(key);delete doc.previews['preview-request-1'];state.set(key,doc);
+ assert.throws(()=>store.confirm(p.id,p.contentHash,0,'confirm-request-1',true),/预览|索引/);assert.equal(store.list('manual','main').revision,0);
+}));
+
+test('legacy unbound pending previews require a fresh preview while confirmed retries remain idempotent',async()=>fixture(async({state,deps,now})=>{
+ const store=new CashflowLedger(state,deps,now),pending=store.preview(input(),0,'legacy-pending-1'),key='portfolio-cashflow-ledger:v1:'+pending.accountKey,doc=state.get(key);delete doc.previews['legacy-pending-1'].previewHash;state.set(key,doc);
+ assert.throws(()=>store.confirm(pending.id,pending.contentHash,0,'confirm-request-1',true),/重新预览|索引/);assert.throws(()=>store.preview(input(),0,'legacy-pending-1'),/重新预览|索引/);
+ const fresh=store.preview(input(),0,'fresh-preview-1'),saved=store.confirm(fresh.id,fresh.contentHash,0,'fresh-confirm-1',true),updated=state.get(key);delete updated.previews['fresh-preview-1'].previewHash;state.set(key,updated);
+ assert.deepEqual(store.confirm(fresh.id,fresh.contentHash,0,'fresh-confirm-1',true),saved);
+}));
+
+test('legacy confirmed preview retries are checked against the saved confirmation hash',async()=>fixture(async({state,deps,now})=>{
+ const store=new CashflowLedger(state,deps,now),p=store.preview(input(),0,'legacy-preview-1'),saved=store.confirm(p.id,p.contentHash,0,'legacy-confirm-1',true),docKey='portfolio-cashflow-ledger:v1:'+p.accountKey,doc=state.get(docKey);
+ delete doc.previews['legacy-preview-1'].previewHash;state.set(docKey,doc);assert.deepEqual(store.preview(input(),0,'legacy-preview-1'),p);
+ const previewKey='portfolio-cashflow-preview:v1:'+p.id,changed=state.get(previewKey);changed.reason='篡改后的说明';const {contentHash,...body}=changed;changed.contentHash=crypto.createHash('sha256').update(JSON.stringify(body)).digest('hex');state.set(previewKey,changed);
+ assert.throws(()=>store.preview(input(),0,'legacy-preview-1'),/预览|索引|Hash/);assert.deepEqual(store.list('manual','main').records[0],saved);
 }));
 
 test('requires explicit timezone for event evidence and rejects reserved idempotency keys',async()=>fixture(async({state,deps,now})=>{
