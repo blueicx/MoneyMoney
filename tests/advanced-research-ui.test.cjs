@@ -61,6 +61,27 @@ test('cashflow corrections require explicit preview and confirmation and retain 
  }finally{dom.window.close();}
 });
 
+test('balance observations require a fresh preview and explicit confirmation, retaining exact text on retry',async()=>{
+ const dom=new JSDOM('<div id="market-workspace-shell" data-workspace="research-lab" data-market-scope="stocks"><div id="mm-research-lab"></div></div>',{url:'http://localhost/',runScripts:'outside-only'}),w=dom.window,calls=[];let lost=true;
+ Object.defineProperty(w.document,'hidden',{value:false});w.mm_isLoggedIn=true;w.mm_isGuest=false;
+ w.fetch=async(url,options={})=>{const path=String(url),body=options.body?JSON.parse(options.body):null;calls.push({url:path,body,headers:options.headers});let data;
+  if(path.includes('/current?'))data={version:{id:'portfolio_import_'+'a'.repeat(64),number:2}};
+  else if(path.includes('/balances?'))data={revision:0,records:[]};
+  else if(path.endsWith('/balances/preview'))data={amount:body.amount,originalAmount:body.amount,currency:body.currency,balanceBasis:body.balanceBasis,sourceName:body.sourceName,sourceId:body.sourceId,sourceObservedAt:body.observedAt,account:{number:2},contentHash:'b'.repeat(64),confirmationToken:'c'.repeat(64),expiresAt:1800000000000,reason:'用户提供，完整余额未知'};
+  else if(path.endsWith('/balances/confirm')){if(lost){lost=false;throw Error('模拟响应丢失');}data={revision:1,preview:{...body.input,sourceObservedAt:body.input.observedAt,account:{number:2}},contentHash:'d'.repeat(64)};}
+  else data={};return {ok:true,json:async()=>({success:true,data})};};
+ try{w.eval(fs.readFileSync('src/web/public/advanced-research-workspace.js','utf8'));w.document.dispatchEvent(new w.Event('DOMContentLoaded'));const panel=w.document.querySelector('[data-advanced-research]'),balance=panel.querySelector('[data-balance-observations]');assert.ok(balance);
+  panel.querySelector('[name=accountSource]').value='manual';panel.querySelector('[name=accountId]').value='main';const find=label=>[...balance.querySelectorAll('button')].find(button=>button.textContent===label),confirm=find('确认保存余额观察');assert.equal(confirm.disabled,true);
+  find('读取余额观察').click();await new Promise(resolve=>setTimeout(resolve,20));for(const [name,value] of Object.entries({balanceSourceName:'<img src=x>',balanceSourceId:'statement-1',balanceAmount:'0.000000000000000001',balanceCurrency:'USD',balanceObservedAt:'2026-01-15T08:00:00+08:00',balanceBasis:'available'}))balance.querySelector('[name='+name+']').value=value;
+  find('预览余额观察').click();await new Promise(resolve=>setTimeout(resolve,20));assert.equal(confirm.disabled,false);assert.match(balance.textContent,/0\.000000000000000001/);assert.match(balance.textContent,/可用现金/);assert.equal(balance.querySelector('img'),null);assert.doesNotMatch(balance.textContent,/c{64}/);
+  const amount=balance.querySelector('[name=balanceAmount]');amount.value='2';amount.dispatchEvent(new w.Event('input',{bubbles:true}));assert.equal(confirm.disabled,true);assert.doesNotMatch(balance.querySelector('[data-balance-output]').textContent,/0\.000000000000000001/);
+  find('预览余额观察').click();await new Promise(resolve=>setTimeout(resolve,20));w.confirm=()=>false;confirm.click();await new Promise(resolve=>setTimeout(resolve,10));assert.equal(calls.filter(call=>call.url.endsWith('/balances/confirm')).length,0);
+  w.confirm=()=>true;confirm.click();await new Promise(resolve=>setTimeout(resolve,20));assert.match(panel.querySelector('[data-advanced-status]').textContent,/响应丢失/);confirm.click();await new Promise(resolve=>setTimeout(resolve,20));
+  const attempts=calls.filter(call=>call.url.endsWith('/balances/confirm'));assert.equal(attempts.length,2);assert.deepEqual(attempts[0].headers,attempts[1].headers);assert.equal(attempts[0].body.confirmationToken,'c'.repeat(64));assert.equal(attempts[0].body.input.amount,'2');assert.equal(attempts[0].body.input.balanceBasis,'available');assert.match(balance.textContent,/版本 1/);assert.equal(panel.querySelector('[data-advanced-status]').textContent,'','successful retry clears the prior error');
+  panel.querySelector('[name=accountId]').value='other';panel.querySelector('[name=accountId]').dispatchEvent(new w.Event('input',{bubbles:true}));assert.equal(confirm.disabled,true);assert.equal(balance.querySelector('[data-balance-output]').textContent,'');
+ }finally{dom.window.close();}
+});
+
 test('advanced research replay confirmation and advancement use frozen server versions',async()=>{
  const dom=new JSDOM('<div id="market-workspace-shell" data-workspace="research-lab" data-market-scope="stocks" data-instrument="stock:us:AAPL"><div id="mm-research-lab"></div></div>',{url:'http://localhost/',runScripts:'outside-only'}),w=dom.window,calls=[];
  Object.defineProperty(w.document,'hidden',{value:false});w.mm_isLoggedIn=true;w.mm_isGuest=false;
