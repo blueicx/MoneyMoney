@@ -20,6 +20,43 @@ test('confirmed activity keeps explicit records and currency/kind subtotals with
  assert.equal(store.list('manual','main').records.length,1);assert.equal(state.get('paper-portfolio'),null);
 }));
 
+test('preview separates trade amount bases and omits ambiguous legacy totals',async()=>fixture(async({state,deps,now})=>{
+ const store=new CashflowLedger(state,deps,now),events=[
+  event('gross-1','buy',0.1),event('gross-2','buy',0.2),
+  {...event('net-1','buy',0.4),amountBasis:'net'},
+  {...event('unknown-1','buy',0.5),amountBasis:'unknown'},
+  event('sell-1','sell',10),
+  event('fee-1','fee',0.1),event('fee-2','fee',0.2),event('deposit-1','deposit',7,'USDT'),
+ ];
+ const preview=store.preview({...input(),events},0,'basis-preview-1');
+ assert.deepEqual(preview.subtotalsByBasis.USD,{'buy:gross':'0.3','buy:net':'0.4','buy:unknown':'0.5','sell:gross':'10',fee:'0.3'});
+ assert.deepEqual(preview.subtotalsByBasis.USDT,{deposit:'7'});
+ assert.equal(preview.subtotals.USD.buy,undefined,'mixed or unknown basis has no unqualified subtotal');
+ assert.equal(preview.subtotals.USD.sell,10);assert.equal(preview.subtotals.USD.fee,0.3);assert.equal(preview.subtotals.USDT.deposit,7);
+ assert.equal(preview.subtotalsOmitted.USD.buy,'mixed_basis');
+ const saved=store.confirm(preview.id,preview.contentHash,0,'basis-confirm-1',true);
+ assert.deepEqual(saved.subtotalsByBasis,preview.subtotalsByBasis);assert.equal(saved.subtotals.USD.buy,undefined);
+}));
+
+test('unknown basis is not presented as an unqualified trade subtotal',async()=>fixture(async({state,deps,now})=>{
+ const store=new CashflowLedger(state,deps,now),preview=store.preview({...input(),events:[{...event('unknown-1','sell',5),amountBasis:'unknown'}]},0,'unknown-preview-1');
+ assert.equal(preview.subtotals.USD.sell,undefined);assert.equal(preview.subtotalsOmitted.USD.sell,'unknown_basis');
+ assert.equal(preview.subtotalsByBasis.USD['sell:unknown'],'5');
+}));
+
+test('exact decimal subtotals remain available when a legacy numeric total would lose precision',async()=>fixture(async({state,deps,now})=>{
+ const store=new CashflowLedger(state,deps,now),preview=store.preview({...input(),events:[event('large','fee',1e15),event('small','fee',0.01),event('exp','deposit',1e-7)]},0,'precision-preview-1');
+ assert.equal(preview.subtotalsByBasis.USD.fee,'1000000000000000.01');assert.equal(preview.subtotals.USD.fee,undefined);assert.equal(preview.subtotalsOmitted.USD.fee,'precision');
+ assert.equal(preview.subtotalsByBasis.USD.deposit,'0.0000001');assert.equal(preview.subtotals.USD.deposit,1e-7);
+}));
+
+test('a saved legacy preview without basis breakdown can still be confirmed unchanged',async()=>fixture(async({state,deps,now})=>{
+ const store=new CashflowLedger(state,deps,now),events=[event('old-gross','buy',200),{...event('old-net','buy',50),amountBasis:'net'}],preview=store.preview({...input(),events},0,'legacy-preview-1'),key='portfolio-cashflow-preview:v1:'+preview.id,legacy=state.get(key);
+ delete legacy.subtotalsByBasis;delete legacy.subtotalsOmitted;legacy.subtotals.USD.buy=250;const {contentHash,...body}=legacy;legacy.contentHash=crypto.createHash('sha256').update(JSON.stringify(body)).digest('hex');state.set(key,legacy);
+ const saved=store.confirm(legacy.id,legacy.contentHash,0,'legacy-confirm-1',true);assert.equal(saved.subtotals.USD.buy,250);assert.equal(saved.subtotalsByBasis,undefined);
+ const listed=store.list('manual','main');assert.deepEqual(listed.records[0],saved);assert.equal(listed.subtotalWarnings[0].recordId,saved.id);assert.equal(listed.subtotalWarnings[0].status,'unknown');assert.match(listed.subtotalWarnings[0].reason,/口径/);
+}));
+
 test('requires distinct source IDs and rejects invalid, unsupported, future or unregistered records',async()=>fixture(async({state,deps,now})=>{
  const store=new CashflowLedger(state,deps,now);
  for(const events of [[event('x','deposit',0)],[event('x','deposit',Infinity)],[event('x','deposit',3,'???')],[event('x','buy',5),event('x','fee',1)],[{...event('x','buy',5),instrument:'OTHER'}],[{...event('x','fee',1),at:'2027-01-01T00:00:00Z'}],[{...event('x','buy',5),amountBasis:'assumed'}]])assert.throws(()=>store.preview({...input(),events},0,crypto.randomUUID()),/无效|重复|身份|未来/);
@@ -108,7 +145,7 @@ test('activity API enforces admin, CSRF, If-Match and idempotency headers',async
   assert.equal((await post({'x-role':'guest'})).status,403);assert.equal((await post({'x-role':'admin'})).status,403);
   assert.equal((await post({'x-role':'admin','x-csrf':'yes'})).status,400);assert.equal((await post({'x-role':'admin','x-csrf':'yes','idempotency-key':'valid-key-1','if-match':'bad'})).status,400);
   assert.equal((await post({'x-role':'admin','x-csrf':'yes','idempotency-key':'valid-key-1','if-match':'0'},{unexpected:true})).status,400);
-  const response=await post({'x-role':'admin','x-csrf':'yes','idempotency-key':'valid-key-1','if-match':'0'},input());assert.equal(response.status,201);assert.equal(calls.length,1);assert.equal(calls[0].version,0);
+  const response=await post({'x-role':'admin','x-csrf':'yes','idempotency-key':'valid-key-1','if-match':'0'},input());assert.equal(response.status,201);assert.equal((await response.json()).subtotalStatus,'unknown');assert.equal(calls.length,1);assert.equal(calls[0].version,0);
   const forbidden=await fetch(base+'?accountSource=manual&accountId=main',{headers:{'x-role':'guest'}});assert.equal(forbidden.status,403);
  }finally{await new Promise(resolve=>server.close(resolve));}
 });

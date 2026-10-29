@@ -1,13 +1,14 @@
 import {createHash,randomUUID} from 'node:crypto';
 import type {SQLiteStateStore} from '../storage/sqlite-state';
 import {parseEvidenceTimestamp} from '../utils/evidence-time';
+import {decimalSum} from '../utils/decimal-sum';
 
 type State=Pick<SQLiteStateStore,'get'|'set'|'transaction'|'health'|'appendAudit'>;
 type Kind='deposit'|'withdrawal'|'fee'|'dividend'|'buy'|'sell';
 type Event={sourceId:string;kind:Kind;amount:number;currency:string;at:string;market?:string;instrument?:string;quantity?:number;amountBasis?:'gross'|'net'|'unknown'};
 type Account={id:string;number:number;contentHash:string};
 type Dependencies={account:(source:string,id:string)=>Account|null;resolve:(market:string,instrument:string)=>{id:string}|null};
-type Preview={id:string;status:'preview';accountKey:string;accountSource:string;accountId:string;account:Account;sourceName:string;events:Event[];subtotals:Record<string,Partial<Record<Kind,number>>>;expectedRevision:number;createdAt:number;expiresAt:number;contentHash:string;fullCashBalance:null;executionEnabled:false;reason:string};
+type Preview={id:string;status:'preview';accountKey:string;accountSource:string;accountId:string;account:Account;sourceName:string;events:Event[];subtotals:Record<string,Partial<Record<Kind,number>>>;subtotalsByBasis?:Record<string,Record<string,string>>;subtotalsOmitted?:Record<string,Partial<Record<Kind,'mixed_basis'|'unknown_basis'|'precision'>>>;expectedRevision:number;createdAt:number;expiresAt:number;contentHash:string;fullCashBalance:null;executionEnabled:false;reason:string};
 type RecordRow=Omit<Preview,'status'|'createdAt'|'expiresAt'|'expectedRevision'|'contentHash'>&{status:'confirmed';revision:number;previewId:string;previewHash:string;confirmedAt:string;contentHash:string};
 type Document={version:1;accountKey:string;revision:number;records:string[];eventIds:string[];previews:Record<string,{requestHash:string;id:string;expiresAt?:number;expired?:boolean}>;confirmations:Record<string,{requestHash:string;id:string}>};
 const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -18,6 +19,7 @@ const recordKey=(id:string)=>'portfolio-cashflow-record:v1:'+id;
 const validKey=(key:string)=>typeof key==='string'&&/^[A-Za-z0-9._:-]{8,128}$/.test(key)&&!['__proto__','constructor','prototype'].includes(key);
 const allowedKinds:Kind[]=['deposit','withdrawal','fee','dividend','buy','sell'];
 const reason='仅记录用户提供的账单证据及各币种分类小计，不代表完整现金余额、实际成交、收益或已完成对账；没有修改执行账户。';
+export const legacySubtotalReason='历史记录未保存按金额口径分类的小计，小计口径未知；请以原始逐条记录为准。';
 
 /** Versioned user-supplied evidence only. Never applies a cash flow or an order to a paper account. */
 export class CashflowLedger {
@@ -77,7 +79,8 @@ export class CashflowLedger {
   const normalizedSource=String(source||'').trim(),normalizedId=String(id||'').trim();if(!normalizedSource||!normalizedId)throw Error('需要明确账户身份');
   const key=accountKey(normalizedSource,normalizedId),doc=this.doc(key),records=doc.records.map(recordId=>this.readRecord(recordId));
   if(records.some((row,index)=>row.accountKey!==key||row.accountSource!==normalizedSource||row.accountId!==normalizedId||row.revision!==index+1))throw Error('现金流记录账户或版本不一致');
-  return {revision:doc.revision,records,fullCashBalance:null,executionEnabled:false,reason};
+  const subtotalWarnings=records.filter(row=>!row.subtotalsByBasis).map(row=>({recordId:row.id,status:'unknown' as const,reason:legacySubtotalReason}));
+  return {revision:doc.revision,records,subtotalWarnings,fullCashBalance:null,executionEnabled:false,reason};
  }
  preview(input:any,expectedRevision:number,requestId:string):Preview {
   if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(key=>!['accountSource','accountId','accountVersionId','sourceName','events'].includes(key)))throw Error('现金流预览字段无效');
@@ -86,7 +89,7 @@ export class CashflowLedger {
   if(!source||source.length>120||!id||id.length>120||!sourceName||sourceName.length>200||!Array.isArray(input.events)||input.events.length<1||input.events.length>500)throw Error('账户、来源或记录数量无效');
   const key=accountKey(source,id),requestHash=digest({input,expectedRevision}),account=this.account(source,id);
   if(input.accountVersionId!==account.id)throw Error('导入账户版本已变化');
-  const seen=new Set<string>(),subtotals:Preview['subtotals']={};
+  const seen=new Set<string>();
   const events:Event[]=input.events.map((item:any)=>{
    if(!item||typeof item!=='object'||Array.isArray(item)||Object.keys(item).some(field=>!['sourceId','kind','amount','currency','at','market','instrument','quantity','amountBasis'].includes(field)))throw Error('现金流记录字段无效');
    const sourceId=typeof item.sourceId==='string'?item.sourceId.trim():'',kind=item.kind as Kind,currency=typeof item.currency==='string'?item.currency.trim().toUpperCase():'';
@@ -98,9 +101,23 @@ export class CashflowLedger {
    else if(item.market!==undefined||item.instrument!==undefined)throw Error('该记录不接受标的身份');
    if(isTrade&&(!(typeof item.quantity==='number'&&Number.isFinite(item.quantity)&&item.quantity>0&&item.quantity<=1e12)||!['gross','net','unknown'].includes(item.amountBasis)))throw Error('交易数量或金额口径无效');
    if(!isTrade&&(item.quantity!==undefined||item.amountBasis!==undefined))throw Error('非交易记录不接受数量或金额口径');
-   const group=subtotals[currency]||{};group[kind]=(group[kind]||0)+item.amount;if(!Number.isFinite(group[kind]))throw Error('币种分类小计溢出');subtotals[currency]=group;
    return {sourceId,kind,amount:item.amount,currency,at:new Date(at).toISOString(),...(needsInstrument?{market,instrument}:{}),...(isTrade?{quantity:item.quantity,amountBasis:item.amountBasis}:{})};
   });
+  const grouped:Record<string,Record<string,number[]>>={};
+  for(const event of events){const category=event.kind==='buy'||event.kind==='sell'?`${event.kind}:${event.amountBasis}`:event.kind;(grouped[event.currency]||={})[category]||=[];grouped[event.currency][category].push(event.amount);}
+  const subtotals:Preview['subtotals']={},subtotalsByBasis:NonNullable<Preview['subtotalsByBasis']>={},subtotalsOmitted:NonNullable<Preview['subtotalsOmitted']>={};
+  for(const [currency,categories] of Object.entries(grouped)){
+   subtotals[currency]={};subtotalsByBasis[currency]={};
+   for(const [category,amounts] of Object.entries(categories))subtotalsByBasis[currency][category]=decimalSum(amounts.map(value=>({value,sign:1})));
+   for(const kind of allowedKinds){
+    const keys=Object.keys(categories).filter(category=>category===kind||category.startsWith(kind+':'));if(!keys.length)continue;
+    const omitted=keys.length>1?'mixed_basis':keys[0].endsWith(':unknown')?'unknown_basis':null;
+    if(omitted){(subtotalsOmitted[currency]||={})[kind]=omitted;continue;}
+    const exact=subtotalsByBasis[currency][keys[0]],numeric=Number(exact);
+    if(!Number.isFinite(numeric)||decimalSum([{value:numeric,sign:1}])!==exact){(subtotalsOmitted[currency]||={})[kind]='precision';continue;}
+    subtotals[currency][kind]=numeric;
+   }
+  }
   return this.state.transaction(()=>{
    const doc=this.doc(key),existing=Object.prototype.hasOwnProperty.call(doc.previews,requestId)?doc.previews[requestId]:null;
    if(existing){if(existing.requestHash!==requestHash)throw Error('预览幂等键已用于其他内容');if(existing.expired)throw Error('预览已过期，请使用新的请求重新预览');const prior=this.readPreview(existing.id);
@@ -109,7 +126,7 @@ export class CashflowLedger {
    if(doc.revision!==expectedRevision)throw Error('现金流证据版本冲突');if(doc.eventIds.some(value=>seen.has(value)))throw Error('来源记录 ID 已存在，不能重复导入');
    const activePreviews=this.reclaimPreviews(doc);
    if(activePreviews>=100||Object.keys(doc.previews).length>=20000||doc.records.length>=10000||doc.eventIds.length+events.length>10000)throw Error('现金流证据容量已满');
-   const createdAt=this.now(),base={id:'cashflow_preview_'+randomUUID(),status:'preview' as const,accountKey:key,accountSource:source,accountId:id,account,sourceName,events,subtotals,expectedRevision,createdAt,expiresAt:createdAt+15*60*1000,fullCashBalance:null,executionEnabled:false as const,reason};
+   const createdAt=this.now(),base={id:'cashflow_preview_'+randomUUID(),status:'preview' as const,accountKey:key,accountSource:source,accountId:id,account,sourceName,events,subtotals,subtotalsByBasis,subtotalsOmitted,expectedRevision,createdAt,expiresAt:createdAt+15*60*1000,fullCashBalance:null,executionEnabled:false as const,reason};
    const result={...base,contentHash:digest(base)};this.state.set(previewKey(result.id),result);doc.previews[requestId]={requestHash,id:result.id,expiresAt:result.expiresAt};this.state.set(docKey(key),doc);return structuredClone(result);
   });
  }
