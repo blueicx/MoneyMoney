@@ -71,6 +71,7 @@ import { previewPortfolioLots } from '../features/portfolio-lot-preview';
 import { PortfolioLotStore } from '../features/portfolio-lot-store';
 import { BalanceObservations } from '../features/portfolio-balance-observations';
 import { reconcileBalanceEvidence } from '../features/portfolio-balance-reconciliation';
+import { latestRebalanceRows, previewPortfolioRebalancing } from '../features/portfolio-rebalancing';
 import { reconcileCashflowEvidence } from '../features/portfolio-cashflow-reconciliation';
 import { createPortfolioCashflowRouter } from './portfolio-cashflow-routes';
 import { CompanyMacroResearchStore } from '../features/company-macro-research';
@@ -2342,6 +2343,40 @@ app.get('/api/portfolio/analytics', async (req, res) => {
   } catch (error: any) {
     res.status(400).json({ success: false, error: error.message, dataStatus: 'unavailable', reason: error.message });
   }
+});
+
+app.get('/api/research/portfolio-rebalancing/preview',async(req,res)=>{
+  if(!adminOnly(req,res))return;
+  res.setHeader('Cache-Control','private, no-store');
+  try{
+    const allowed=['accountSource','accountId','balanceId','market','currency','targets','cashReservePct','driftThresholdPct','minAdjustmentAmount','feeBps','history'];
+    if(Object.keys(req.query).some(key=>!allowed.includes(key)))throw Error('查询字段无效');
+    for(const key of ['accountSource','accountId','balanceId','market','currency','targets'])if(typeof req.query[key]!=='string'||!String(req.query[key]).trim())throw Error('需要明确账户、余额观察、市场、币种和目标权重');
+    if(Buffer.byteLength(String(req.query.targets),'utf8')>16*1024)throw Error('目标权重超过容量');
+    const targetValue=JSON.parse(String(req.query.targets));
+    if(!targetValue||typeof targetValue!=='object'||Array.isArray(targetValue))throw Error('目标权重必须是 JSON 对象');
+    const market=String(req.query.market),currency=String(req.query.currency).trim().toUpperCase(),current=portfolioImportLedgerStore.current(String(req.query.accountSource),String(req.query.accountId));
+    if(!current.version)throw Error('该账户没有已确认的导入版本');
+    if(!['stocks','crypto'].includes(market))throw Error('当前再平衡中心仅支持现金股票和虚拟币现货');
+    const rows=latestRebalanceRows(current.version.rows,current.accountSource,current.accountId,market as 'stocks'|'crypto',currency);
+    let covariance:{dataStatus:string;instruments:string[];covariance:number[][]}={dataStatus:'unavailable',instruments:rows.map(row=>row.instrument),covariance:[]},historyReason='未请求本地历史，风险变化未知';
+    if(String(req.query.history||'')==='1'){
+      try{
+        const asOf=rows.map(row=>row.asOf).sort().at(-1)!;
+        const history=await assembleHistory(dataLakeCatalog,market as MarketId,rows.map(row=>row.instrument),asOf,365),portfolioRows:PortfolioRow[]=rows.map(row=>{
+          const series=history.series.find(item=>item.instrument===row.instrument);
+          return {market:market as MarketId,instrument:row.instrument,quantity:row.quantity,price:row.price,currency:row.currency,...(series?.dataStatus==='historical'&&series.datedReturns.length?{datedReturns:series.datedReturns}:{})};
+        });
+        covariance=analyzePortfolio(portfolioRows).tailRisk;
+        historyReason=history.reason||(covariance.dataStatus==='historical'?'已使用本地日期对齐历史收益':'本地历史覆盖不足，不估计风险变化');
+      }catch(error){historyReason=error instanceof Error?error.message:'本地历史不可用，不估计风险变化';}
+    }
+    const data=previewPortfolioRebalancing(portfolioImportLedgerStore,portfolioBalances,{
+      accountSource:String(req.query.accountSource),accountId:String(req.query.accountId),balanceId:String(req.query.balanceId),market:market as 'stocks'|'crypto',currency,targets:targetValue,covariance,
+      cashReservePct:String(req.query.cashReservePct||'0'),driftThresholdPct:String(req.query.driftThresholdPct||'0'),minAdjustmentAmount:String(req.query.minAdjustmentAmount||'0'),feeBps:String(req.query.feeBps||'0'),
+    });
+    res.json({success:true,market,data:{...data,historyReason},dataStatus:'partial',source:'已保存导入持仓、账户余额观察和本地历史',reason:data.reason,executionEnabled:false,orderChanges:0});
+  }catch(error){res.status(400).json({success:false,dataStatus:'unavailable',executionEnabled:false,orderChanges:0,reason:error instanceof Error?error.message:'再平衡预览不可用'});}
 });
 
 app.get('/api/portfolio/attribution',(req,res)=>{
