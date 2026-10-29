@@ -4,13 +4,21 @@ const root=path.join(__dirname,'..'),dir=fs.mkdtempSync(path.join(os.tmpdir(),'m
 process.env.MONEYMONEY_DATA_DIR=dir;
 const {dataLakeCatalog}=require('../dist/storage/data-lake'),{stateStore}=require('../dist/storage/sqlite-state');
 const {createAiRunner,getAiRunners}=require('../dist/features/ai-paper-runner');
+const {createAiRunnerComparison,buildAiRunnerComparisonSample,saveAiRunnerComparisonSample}=require('../dist/features/ai-runner-comparison-group');
 for(const symbol of ['AAPL','MU','SPY','MSFT','NVDA'])dataLakeCatalog.registerInstrument({type:'stock',venue:'us',symbol});
 dataLakeCatalog.registerInstrument({type:'crypto',venue:'binance',symbol:'BTCUSDT'});
 dataLakeCatalog.registerInstrument({type:'option',venue:'cboe',symbol:'AAPL:20261016:C:100'});
 const sentinel=createAiRunner('Stocks','MU','Existing isolated runner',1000,{}, {mode:'ai-autonomous-paper',startPaused:true});
 const before=JSON.stringify(getAiRunners().find(row=>row.id===sentinel.id));
+const savedGroup=createAiRunnerComparison('Stocks','AAPL','Saved evidence fixture',1000,{}, {seed:42,model:'fixture/recorded-model'});
+const savedSample=buildAiRunnerComparisonSample(savedGroup,'fixture-round','2026-10-28T12:00:00.000Z',[{market:'stocks',instrument:'AAPL'}]);
+saveAiRunnerComparisonSample(savedGroup.id,{...savedSample,results:[{market:'stocks',instrument:'AAPL',snapshotHash:savedSample.snapshots[0].snapshotHash,modelCallStatus:'success',riskChecks:[{name:'quote-freshness',passed:true}],action:'NONE'}]});
+const brokenGroup=createAiRunnerComparison('Binance','BTCUSDT','Corrupt evidence fixture',1000,{}, {seed:42,model:'fixture/recorded-model'});
+const brokenSample=buildAiRunnerComparisonSample(brokenGroup,'broken-round','2026-10-28T12:00:00.000Z',[{market:'crypto',instrument:'BTCUSDT',price:100}]);
+saveAiRunnerComparisonSample(brokenGroup.id,brokenSample);
+stateStore.set('ai-runner-comparison:'+brokenGroup.id+':samples',[{...brokenSample,snapshots:[{...brokenSample.snapshots[0],price:101}]}]);
 stateStore.set('ai-comparison-scheduler',{version:1,enabled:false,notBefore:0,lastHour:null,marketCursor:0,
- groups:[{market:'options',groupId:'legacy-options',model:'legacy/fixed-id',instruments:['ETH-30OCT26-2500-C'],excluded:[],paused:true,generation:1,cursor:0,createdAt:'2026-10-01T00:00:00.000Z'}],archived:[],history:[]});
+ groups:[{market:'options',groupId:'legacy-options',model:'legacy/fixed-id',instruments:['ETH-30OCT26-2500-C'],excluded:[],paused:true,generation:1,cursor:0,createdAt:'2026-10-01T00:00:00.000Z'}],archived:[],history:[{id:'fixture-round',market:'stocks',groupId:savedGroup.id,instrument:'AAPL',at:'2026-10-28T12:00:00.000Z',status:'completed'},{id:'broken-round',market:'crypto',groupId:brokenGroup.id,instrument:'BTCUSDT',at:'2026-10-28T12:00:00.000Z',status:'waiting'},{id:'missing-round',market:'options',groupId:'legacy-options',instrument:'ETH-30OCT26-2500-C',at:'2026-10-28T12:00:00.000Z',status:'waiting'}]});
 dataLakeCatalog.close();stateStore.close();
 const base='http://127.0.0.1:3198';
 const child=spawn(process.execPath,['dist/web/server.js'],{cwd:root,stdio:'ignore',env:{...process.env,MONEYMONEY_DATA_DIR:dir,APP_HOST:'127.0.0.1',APP_PORT:'3198',MONEYMONEY_LOGIN_USER:'smoke-owner',MONEYMONEY_LOGIN_PASS:'isolated-smoke-password',MONEYMONEY_JWT_SECRET:'isolated-auto-comparison-1234567890',TELEGRAM_NETWORK_ENABLED:'false',TELEGRAM_POLLING_ENABLED:'false',TELEGRAM_BOT_TOKEN:'',TELEGRAM_CHAT_ID:'',TELEGRAM_ALLOWED_CHAT_IDS:'',TELEGRAM_ADMIN_CHAT_IDS:'',OPENROUTER_API_KEY:'',GROQ_API_KEY:'',WECOM_WEBHOOK_URL:'',BARK_DEVICE_KEY:'',MONEYMONEY_DISCORD_WEBHOOK_URL:'',MONEYMONEY_LARK_WEBHOOK_URL:'',MONEYMONEY_JSON_WEBHOOK_URL:'',AI_PAPER_TRADING_ENABLED:'true',MONEYMONEY_DISABLE_HISTORY_CAPTURE:'true',PRIVATE_KEY:'',API_KEY:''}});
@@ -24,6 +32,10 @@ async function main(){let browser;try{
  await page.waitForFunction(()=>window.mm_isLoggedIn && typeof window.showTab==='function');
  assert.equal(calls.length,0,'no automatic comparison request in unrelated initial workspace');
  const auth=await (await page.request.get(base+'/api/auth/status')).json(),headers={'x-csrf-token':auth.data.csrfToken};
+ const evidence=(await (await page.request.get(base+'/api/ai-runners/comparisons/automatic')).json()).diagnostics;
+ assert.equal(evidence.stocks.snapshot.status,'recorded');assert.match(evidence.stocks.model.reason,/成功 1/);
+ assert.equal(evidence.crypto.snapshot.status,'unknown');assert.match(evidence.crypto.snapshot.reason,/不可核验/);
+ assert.equal(evidence.options.snapshot.status,'unknown');assert.match(evidence.options.snapshot.reason,/尚未找到/);
  const post=async(route,data)=>{const r=await page.request.post(base+route,{headers,data});return {status:r.status(),body:await r.json()};};
  for(const id of ['stock:us:AAPL','stock:us:MU','stock:us:SNDK','stock:us:SPY','stock:us:MSFT','stock:us:NVDA','crypto:binance:BTCUSDT','option:cboe:AAPL:20261016:C:100'])assert.equal((await post('/api/watchlist',{instrumentId:id})).status,200);
  const csrf=await page.request.post(base+'/api/ai-runners/comparisons/automatic/rebuild',{data:{market:'stocks'}});assert.equal(csrf.status(),403);
@@ -64,6 +76,8 @@ async function main(){let browser;try{
  assert.equal((await post('/api/ai-runners/comparisons/automatic/rebuild',{market:'crypto',model:'fixture/fixed-model'})).status,200);
  await page.evaluate(()=>{setMarketScope('stocks');showTab('paper');});
  const panel=page.locator('#mm-automatic-comparison');await panel.waitFor({state:'visible'});await page.waitForFunction(()=>document.getElementById('mm-automatic-comparison')?.textContent.includes('NVDA'));
+ assert.match(await panel.locator('[data-auto-diagnostics]').innerText(),/共同快照已保存并通过 Hash 校验/);
+ assert.match(await panel.locator('[data-auto-diagnostics]').innerText(),/不代表成交/);
  assert.ok(!(await panel.innerText()).includes('BTCUSDT'));
  assert.ok((await panel.innerText()).includes('模型来源：手动指定后冻结'),'管理员界面应展示模型来源');
  const themes=[];for(const theme of ['light','dark','money']){

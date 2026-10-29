@@ -73,3 +73,10 @@ test('diagnostics distinguish current controls from last round and never infer u
  w.eval(fs.readFileSync(path.join(__dirname,'../src/web/public/automatic-comparison.js'),'utf8'));await w.MoneyMoneyAutomaticComparison.refresh('stocks');
  const diag=w.document.querySelector('[data-auto-diagnostics]');assert.ok(diag);assert.match(diag.textContent,/此市场已暂停/);assert.match(diag.textContent,/0\/24/);assert.match(diag.textContent,/旧对照组/);assert.match(diag.textContent,/观察快照 Hash 不一致/);assert.match(diag.textContent,/阶段证据未记录/);assert.equal(calls,1);dom.window.close();
 });
+test('verified stage evidence is displayed only for the matching latest round',async()=>{
+ const dom=new JSDOM('<div id="paper-tab" class="active"><div id="ai-runners-list"></div></div>',{url:'https://example.com',runScripts:'outside-only',pretendToBeVisual:true}),w=dom.window;
+ const payload={success:true,featureEnabled:true,budget:{remaining:24},data:{enabled:true,groups:[],history:[{id:'r1',groupId:'g1',market:'stocks',instrument:'MU',at:'2026-10-28T16:00:00Z',status:'completed'}]},diagnostics:{stocks:{roundId:'r1',snapshot:{status:'recorded',reason:'快照已核验'},quote:{status:'unknown',reason:'阶段证据未记录'},model:{status:'unknown',reason:'阶段证据未记录'},risk:{status:'unknown',reason:'阶段证据未记录'},orders:{status:'recorded',count:0,reason:'不代表成交'}}}};
+ w.mm_isGuest=false;w.fetch=async()=>({ok:true,json:async()=>payload});w.eval(fs.readFileSync(path.join(__dirname,'../src/web/public/automatic-comparison.js'),'utf8'));await w.MoneyMoneyAutomaticComparison.refresh('stocks');
+ assert.match(w.document.querySelector('[data-auto-diagnostics]').textContent,/快照已核验/);assert.match(w.document.querySelector('[data-auto-diagnostics]').textContent,/不代表成交/);
+ payload.diagnostics.stocks.roundId='other';await w.MoneyMoneyAutomaticComparison.refresh('stocks');assert.doesNotMatch(w.document.querySelector('[data-auto-diagnostics]').textContent,/快照已核验/);dom.window.close();
+});

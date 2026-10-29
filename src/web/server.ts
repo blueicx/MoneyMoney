@@ -172,6 +172,7 @@ import { compareAiRunnerReports } from '../features/ai-runner-comparison';
 import { formatTelegramComparisonSummary } from '../features/telegram-comparison-summary';
 import { formatTelegramRunnerWhy } from '../features/telegram-runner-why';
 import { createAiRunnerComparison, getAiRunnerComparison, validateAiRunnerComparison, validateScheduledAiRunnerComparison, buildAiRunnerComparisonSample, saveAiRunnerComparisonSample, listAiRunnerComparisonSamples, replayAiRunnerComparisonSample, type AiRunnerComparisonSample } from '../features/ai-runner-comparison-group';
+import { summarizeComparisonEvidence } from '../features/automatic-comparison-diagnostics';
 import { portfolioAttribution, aiRunnerPortfolioAttribution, aiRunnerSelectionAttribution } from '../features/portfolio-attribution';
 import { getFundingCarryRadar } from '../features/funding-carry';
 import { getOrderFlowLiquidityRadar } from '../features/order-flow-liquidity';
@@ -9447,7 +9448,19 @@ const comparisonModelBudget=new ComparisonModelBudget(stateStore);
 const comparisonScheduler=new ComparisonScheduler(stateStore);
 app.get('/api/ai-runners/comparisons/automatic',(req,res)=>{
   if(!adminOnly(req,res))return;
-  try{res.json({success:true,data:comparisonScheduler.list(),budget:comparisonModelBudget.summary(),featureEnabled:config.aiPaperTradingEnabled,
+  try{const data=comparisonScheduler.list();
+    const diagnostics=Object.fromEntries(COMPARISON_MARKETS.flatMap(market=>{
+      const round=data.history.find(row=>row.market===market);if(!round)return [];
+      let sample;let issue:'missing'|'unverified'|undefined;
+      try{
+        const samples=listAiRunnerComparisonSamples(round.groupId);
+        if(!Array.isArray(samples))throw new Error('invalid comparison samples');
+        if(!samples.some(item=>item?.id===round.id))issue='missing';
+        else sample=replayAiRunnerComparisonSample(round.groupId,round.id).sample;
+      }catch{issue='unverified';}
+      return [[market,{roundId:round.id,...summarizeComparisonEvidence(round,sample,issue)}]];
+    }));
+    res.json({success:true,data,diagnostics,budget:comparisonModelBudget.summary(),featureEnabled:config.aiPaperTradingEnabled,
     reason:'独立对照调度；每小时全局最多一轮。现有自主跑单不受此开关或额度影响。'});}
   catch(error:any){res.status(503).json({success:false,reason:error.message});}
 });
