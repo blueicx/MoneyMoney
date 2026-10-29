@@ -141,8 +141,11 @@ export class PortfolioImportLedgerStore {
  }
  current(accountSource:string,accountId:string){
   const source=String(accountSource||'').trim(),id=String(accountId||'').trim();if(!source||!id)throw Error('需要明确账户来源和账户ID');
-  const key=accountKey(source,id),doc=this.doc(key);if(!doc||!doc.currentHash)return {accountKey:key,accountSource:source,accountId:id,version:null,reason:'该账户尚无已确认导入版本'};
-  const version=this.readVersion(doc.currentHash);return {accountKey:key,accountSource:source,accountId:id,version,reason:'已确认的独立研究导入版本；不是执行账户'};
+  const key=accountKey(source,id),doc=this.doc(key);if(!this.state.health.ok)throw Error('导入账户目录不可核验');
+  if(!doc||doc.currentVersion===0&&doc.currentHash===null&&doc.versions.length===0)return {accountKey:key,accountSource:source,accountId:id,version:null,reason:'该账户尚无已确认导入版本'};
+  if(!doc.currentHash||doc.currentVersion<1||doc.versions.length!==doc.currentVersion||doc.versions[doc.versions.length-1]!==doc.currentHash)throw Error('导入账户版本目录不一致');
+  const version=this.readVersion(doc.currentHash);if(version.accountKey!==key||version.accountSource!==source||version.accountId!==id||version.number!==doc.currentVersion)throw Error('导入账户当前版本身份不一致');
+  return {accountKey:key,accountSource:source,accountId:id,version,reason:'已确认的独立研究导入版本；不是执行账户'};
  }
  async preview(input:{fileName:string;format:'csv'|'json';content:string;accountSource:string;accountId:string;expectedVersion:number;acknowledge?:boolean}){
   if(!input||Object.keys(input).some(key=>!['fileName','format','content','accountSource','accountId','expectedVersion','acknowledge'].includes(key)))throw Error('导入预览字段无效');

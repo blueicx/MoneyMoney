@@ -65,6 +65,8 @@ import { createSnapshotComparisonRouter } from './snapshot-comparison-routes';
 import { createOptionsSurfaceRouter } from './options-surface-routes';
 import { PortfolioImportLedgerStore } from '../features/portfolio-import-ledger';
 import { createPortfolioImportLedgerRouter } from './portfolio-import-ledger-routes';
+import { CashflowLedger } from '../features/portfolio-cashflow-ledger';
+import { createPortfolioCashflowRouter } from './portfolio-cashflow-routes';
 import { CompanyMacroResearchStore } from '../features/company-macro-research';
 import { CompanyIndustryGraphStore } from '../features/company-industry-graph';
 import { ThreeStatementModelService } from '../features/three-statement-model';
@@ -567,6 +569,13 @@ const portfolioImportLedgerStore=new PortfolioImportLedgerStore(stateStore,{
  companyActions:input=>dataLakeCatalog.listCorporateActionVersionsAsOf(input),
 });
 app.use('/api/research/portfolio-import-ledger',createPortfolioImportLedgerRouter(portfolioImportLedgerStore,verifyCsrfRequest));
+const cashflowLedger=new CashflowLedger(stateStore,{
+ account:(source,id)=>{const current=portfolioImportLedgerStore.current(source,id),version=current.version;
+  if(!version||version.accountKey!==current.accountKey||version.accountSource!==source||version.accountId!==id)return null;
+  return {id:version.id,number:version.number,contentHash:version.contentHash};},
+ resolve:(market,instrument)=>dataLakeCatalog.resolveInstrument(market as MarketId,instrument),
+});
+app.use('/api/research/portfolio-cashflow-ledger',createPortfolioCashflowRouter(cashflowLedger,verifyCsrfRequest));
 const companyMacroResearchStore=new CompanyMacroResearchStore(stateStore,{evidence:id=>decisionIntelligenceStore.getEvidence(id)});
 const evidenceResearchAssistant=new EvidenceResearchAssistant(stateStore,{evidence:id=>decisionIntelligenceStore.getEvidence(id)});
 app.use('/api/research/advanced',createAdvancedResearchRouter({company:companyMacroResearchStore,assistant:evidenceResearchAssistant,csrfValid:verifyCsrfRequest}));

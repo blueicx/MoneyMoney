@@ -8,7 +8,7 @@ test('advanced research workspace exposes compact read/preview flows and default
   w.eval(fs.readFileSync('src/web/public/advanced-research-workspace.js','utf8'));
   w.document.dispatchEvent(new w.Event('DOMContentLoaded'));
   const panel=w.document.querySelector('[data-advanced-research]');assert.ok(panel);
-  assert.equal(panel.querySelectorAll('details').length,7);
+  assert.equal(panel.querySelectorAll(':scope > details').length,7);
   assert.ok(panel.textContent.includes('跨币种需独立汇率证据'));
   assert.ok(panel.querySelector('input[type=file]'));
   const assistant=[...panel.querySelectorAll('details')].find(item=>item.querySelector('summary').textContent.includes('研究助手'));
@@ -19,6 +19,28 @@ test('advanced research workspace exposes compact read/preview flows and default
   const call=calls.find(item=>item.url==='/api/research/advanced/assistant');assert.ok(call);
   const body=JSON.parse(call.options.body);assert.equal(body.mode,'evidence');assert.deepEqual(body.evidenceRefs,['evidence-one']);assert.match(body.requestId,/^[a-f0-9-]{36}$/);
   assert.match(assistant.querySelector('[data-advanced-output]').textContent,/Supported fact/);
+ }finally{dom.window.close();}
+});
+
+test('cashflow evidence requires a loaded account, preview and explicit confirmation and invalidates stale previews',async()=>{
+ const dom=new JSDOM('<div id="market-workspace-shell" data-workspace="research-lab" data-market-scope="stocks"><div id="mm-research-lab"></div></div>',{url:'http://localhost/',runScripts:'outside-only'}),w=dom.window,calls=[];
+ Object.defineProperty(w.document,'hidden',{value:false});w.mm_isLoggedIn=true;w.mm_isGuest=false;
+ const accountVersion={id:'portfolio_import_'+'a'.repeat(64),number:2,contentHash:'b'.repeat(64)};
+ w.fetch=async(url,options={})=>{const path=String(url),body=options.body?JSON.parse(options.body):null;calls.push({url:path,method:options.method||'GET',headers:options.headers,body});
+  const data=path.includes('/current?')?{version:accountVersion}:path.includes('/portfolio-cashflow-ledger?')?{revision:0,records:[],reason:'完整余额未知'}:path.endsWith('/preview')?{id:'cashflow_preview_fixture',account:accountVersion,accountSource:'manual',accountId:'main',sourceName:body.sourceName,events:body.events,expectedRevision:0,contentHash:'c'.repeat(64),reason:'不代表完整余额'}:{revision:1,events:[],reason:'仅为证据'};
+  return {ok:true,json:async()=>({success:true,data})};};
+ try{w.eval(fs.readFileSync('src/web/public/advanced-research-workspace.js','utf8'));w.document.dispatchEvent(new w.Event('DOMContentLoaded'));
+  const panel=w.document.querySelector('[data-advanced-research]'),cash=panel.querySelector('[data-cashflow-ledger]');assert.ok(cash);
+  const find=label=>[...cash.querySelectorAll('button')].find(button=>button.textContent===label),confirm=find('确认保存现金流证据');assert.equal(confirm.disabled,true);assert.equal(calls.length,0);
+  panel.querySelector('[name=accountSource]').value='manual';panel.querySelector('[name=accountId]').value='main';find('读取账户与现金流').click();await new Promise(resolve=>setTimeout(resolve,20));
+  for(const [name,value] of Object.entries({cashflowSourceName:'账单',cashflowSourceId:'item-1',cashflowAmount:'12',cashflowCurrency:'USD',cashflowAt:'2026-01-01T00:00:00Z'}))cash.querySelector('[name='+name+']').value=value;
+  find('预览现金流证据').click();await new Promise(resolve=>setTimeout(resolve,20));assert.equal(confirm.disabled,false);
+  const preview=calls.find(call=>call.url.endsWith('/portfolio-cashflow-ledger/preview'));assert.ok(preview);assert.equal(preview.headers['if-match'],'0');assert.match(preview.headers['idempotency-key'],/^[a-f0-9-]{36}$/);assert.equal(preview.body.accountVersionId,accountVersion.id);
+  w.confirm=()=>false;confirm.click();await new Promise(resolve=>setTimeout(resolve,10));assert.equal(calls.filter(call=>call.url.endsWith('/confirm')).length,0);
+  cash.querySelector('[name=cashflowAmount]').value='13';cash.querySelector('[name=cashflowAmount]').dispatchEvent(new w.Event('input',{bubbles:true}));assert.equal(confirm.disabled,true);
+  find('预览现金流证据').click();await new Promise(resolve=>setTimeout(resolve,20));w.confirm=()=>true;confirm.click();await new Promise(resolve=>setTimeout(resolve,20));
+  const saved=calls.find(call=>call.url.endsWith('/confirm'));assert.equal(saved.body.acknowledge,true);assert.equal(saved.headers['if-match'],'0');assert.match(saved.headers['idempotency-key'],/^[a-f0-9-]{36}$/);assert.match(cash.textContent,/完整现金余额|完整余额/);
+  panel.querySelector('[name=accountId]').value='other';panel.querySelector('[name=accountId]').dispatchEvent(new w.Event('input',{bubbles:true}));assert.equal(confirm.disabled,true);
  }finally{dom.window.close();}
 });
 

@@ -54,6 +54,16 @@ test('rejects cross-account, unknown and tampered versions',async()=>fixture(asy
   assert.throws(()=>store.reconcile('manual','main',first.id,second.id),/Hash/);
 }));
 
+test('current import account rejects a stale or cross-account version pointer',async()=>fixture(async({store,state,add})=>{
+  const first=await add([row('AAPL','2026-01-01T00:00:00Z',2,90)],0);
+  const second=await add([row('AAPL','2026-01-02T00:00:00Z',3,100)],1);
+  const other=await add([row('AAPL','2026-01-02T00:00:00Z',4,110)],0,'other');
+  const key='portfolio-import-ledger:v1:'+second.accountKey,original=state.get(key);assert.equal(store.current('manual','main').version.id,second.id);
+  const stale={...original,currentHash:first.id};state.set(key,stale);assert.throws(()=>store.current('manual','main'),/账户|版本|目录/);
+  state.set(key,{...original,currentHash:other.id});assert.throws(()=>store.current('manual','main'),/账户|版本|目录/);
+  state.set(key,{...original,currentHash:null});assert.throws(()=>store.current('manual','main'),/账户|版本|目录/);
+}));
+
 test('option observations keep contract market value unknown without a verified multiplier',async()=>fixture(async({store,add})=>{
   const option=(asOf,quantity,price)=>({...row('AAPL-C',asOf,quantity,price),market:'options'});
   const first=await add([option('2026-01-01T00:00:00Z',2,5)],0),second=await add([option('2026-01-02T00:00:00Z',3,6)],1);
