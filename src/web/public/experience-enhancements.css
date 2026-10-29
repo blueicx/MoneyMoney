@@ -144,6 +144,13 @@ html[data-mm-density="wide"] .workspace-main { padding-inline: clamp(18px,2vw,38
 .mm-shortcuts-lists > div > div > span { color: var(--text-secondary); font-size: 12px; }
 .mm-workspace-shortcuts [role="status"] { margin: 6px 0 0; }
 @media (max-width: 640px) { .mm-workspace-shortcuts button { min-height: 44px; } }
+.mm-reconcile-list { display: grid; gap: 8px; margin-top: 10px; }
+.mm-reconcile-card { min-width: 0; padding: 10px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg-card); }
+.mm-reconcile-heading, .mm-reconcile-metrics { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 12px; }
+.mm-reconcile-heading span, .mm-reconcile-card p { color: var(--text-secondary); }
+.mm-reconcile-observations { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,180px),1fr)); gap: 8px; margin: 8px 0; }
+.mm-reconcile-observations > div { min-width: 0; display: grid; gap: 3px; font-size: 12px; }
+.mm-reconcile-card p, .mm-reconcile-card details, [data-reconcile-evidence] { margin-top: 7px; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
 .mm-command-action { padding: 7px 9px; text-align: left; font-size: 12px; }
 #mm-mobile-library-toggle { display: none; }
 .mm-mobile-library-backdrop { display: none; }

@@ -191,10 +191,12 @@ export class PortfolioImportLedgerStore {
  }
  commit(input:{previewId:string;previewHash:string;expectedVersion:number;requestId:string;acknowledge:boolean}){
   return this.state.transaction(()=>{
-    if(!input||Object.keys(input).some(key=>!['previewId','previewHash','expectedVersion','requestId','acknowledge'].includes(key))||!input.acknowledge||!/^[a-f0-9-]{36}$/.test(input.requestId))throw Error('导入确认需要明确确认、请求ID和预览Hash');
+    if(!input||Object.keys(input).some(key=>!['previewId','previewHash','expectedVersion','requestId','acknowledge'].includes(key))||input.acknowledge!==true||!/^[a-f0-9-]{36}$/.test(input.requestId))throw Error('导入确认需要明确确认、请求ID和预览Hash');
     const previewId=String(input.previewId||'');let key='',preview:PortfolioImportPreview|null=null;
     for(const account of this.accounts()){const candidate=this.doc(account)?.previews[previewId];if(candidate){key=account;preview=candidate;break;}}
     if(!preview||preview.previewHash!==input.previewHash)throw Error('导入预览不存在或Hash不一致');
+    const {id:storedPreviewId,previewHash:storedPreviewHash,...previewPayload}=preview;
+    if(storedPreviewId!==previewId||digest(previewPayload)!==storedPreviewHash)throw Error('导入预览内容Hash不一致，请重新预览');
     const d=this.doc(key)!,requestHash=digest({previewId,previewHash:input.previewHash,expectedVersion:input.expectedVersion});
     if(d.requests[input.requestId]){if(d.requests[input.requestId].requestHash!==requestHash)throw Error('请求ID已绑定另一导入确认');return this.readVersion(d.requests[input.requestId].versionId);}
     if(d.currentVersion!==input.expectedVersion||preview.expectedVersion!==input.expectedVersion)throw Error('导入账本版本已变化，请重新预览');
@@ -211,10 +213,11 @@ export class PortfolioImportLedgerStore {
  }
  rollback(input:{accountSource:string;accountId:string;targetVersionId:string;expectedVersion:number;requestId:string;acknowledge:boolean}){
   return this.state.transaction(()=>{
-    if(!input||Object.keys(input).some(key=>!['accountSource','accountId','targetVersionId','expectedVersion','requestId','acknowledge'].includes(key))||!input.acknowledge||!/^[a-f0-9-]{36}$/.test(input.requestId)||!Number.isSafeInteger(input.expectedVersion))throw Error('回滚需要明确确认、请求ID和目标版本');
-    const key=accountKey(String(input.accountSource||''),String(input.accountId||'')),d=this.doc(key);if(!d||d.currentVersion!==input.expectedVersion||!d.currentHash)throw Error('导入账本版本已变化');
+    if(!input||Object.keys(input).some(key=>!['accountSource','accountId','targetVersionId','expectedVersion','requestId','acknowledge'].includes(key))||input.acknowledge!==true||!/^[a-f0-9-]{36}$/.test(input.requestId)||!Number.isSafeInteger(input.expectedVersion))throw Error('回滚需要明确确认、请求ID和目标版本');
+    const key=accountKey(String(input.accountSource||''),String(input.accountId||'')),d=this.doc(key);if(!d||!d.currentHash)throw Error('导入账本版本已变化');
     const target=this.readVersion(input.targetVersionId);if(target.accountKey!==key||!d.versions.includes(target.id))throw Error('回滚目标不属于该导入账户');
     const requestHash=digest({targetVersionId:target.id,expectedVersion:input.expectedVersion});if(d.requests[input.requestId]){if(d.requests[input.requestId].requestHash!==requestHash)throw Error('请求ID已绑定另一回滚');return this.readVersion(d.requests[input.requestId].versionId);}
+    if(d.currentVersion!==input.expectedVersion)throw Error('导入账本版本已变化');
     if(d.versions.length>=100)throw Error('导入账本已有100个版本，保留历史且不覆盖');const previous=this.readVersion(d.currentHash),number=d.currentVersion+1;
     const payload={version:1 as const,accountKey:key,accountSource:previous.accountSource,accountId:previous.accountId,number,previousVersionId:previous.id,previousHash:previous.contentHash,action:'rollback' as const,fileName:target.fileName,fileHash:target.fileHash,asOf:target.asOf,rows:structuredClone(target.rows),rawHashes:structuredClone(target.rawHashes),source:structuredClone(target.source),companyActions:structuredClone(target.companyActions),previewHash:target.previewHash,createdAt:new Date(this.now()).toISOString(),reason:`人工回滚到 ${target.id}，作为新版本追加；不删除被回滚版本`};
     const id='portfolio_import_'+digest(payload).slice(0,64),version:LedgerVersion={...payload,id,contentHash:digest({...payload,id})};this.state.set('portfolio-import-version:'+id,version);d.currentVersion=number;d.currentHash=id;d.versions.push(id);d.requests[input.requestId]={requestHash,versionId:id};d.updatedAt=this.now();this.state.set(docKey(key),d);
@@ -223,5 +226,43 @@ export class PortfolioImportLedgerStore {
  }
  versions(accountSource:string,accountId:string){
   const key=accountKey(accountSource,accountId),doc=this.doc(key);if(!doc)return [];return doc.versions.map(id=>this.readVersion(id)).map(({rows,rawHashes,source,...rest})=>({...rest,rowCount:rows.length,rawRecordCount:rawHashes.length,source:{format:source.format,fileName:source.fileName,fileHash:source.fileHash,contentHash:digest(source.content),contentBytes:Buffer.byteLength(source.content,'utf8')}}));
+ }
+ /** Compare only retained observations. Cumulative imports are not full account statements. */
+ reconcile(accountSource:string,accountId:string,beforeId:string,afterId:string){
+  const source=String(accountSource||'').trim(),account=String(accountId||'').trim();
+  if(!source||!account||source.length>120||account.length>120)throw Error('需要明确导入账户身份');
+  const key=accountKey(source,account),doc=this.doc(key);
+  if(!doc||!doc.versions.includes(beforeId)||!doc.versions.includes(afterId))throw Error('所选版本不属于该导入账户');
+  const before=this.readVersion(beforeId),after=this.readVersion(afterId);
+  if(before.accountKey!==key||after.accountKey!==key||before.accountSource!==source||after.accountSource!==source||before.accountId!==account||after.accountId!==account)throw Error('账户版本身份不一致');
+  if(!Number.isSafeInteger(before.number)||!Number.isSafeInteger(after.number)||before.number>=after.number)throw Error('请选择按时间顺序排列的两个不同版本');
+  const identity=(row:ImportedPortfolioRow)=>JSON.stringify([row.market,row.instrument,row.currency]);
+  const latest=(rows:ImportedPortfolioRow[])=>{
+   const result=new Map<string,{row:ImportedPortfolioRow;ambiguous:boolean}>();
+   for(const row of rows){
+    if(!row||!['stocks','options','crypto','prediction'].includes(row.market)||typeof row.instrument!=='string'||!row.instrument||row.accountSource!==source||row.accountId!==account||!/^[A-Z]{3,8}$/.test(row.currency)||!Number.isFinite(Date.parse(row.asOf))||!['quantity','averageCost','price','fees'].every(field=>typeof (row as any)[field]==='number'&&Number.isFinite((row as any)[field]))||row.quantity<=0||row.price<=0||row.averageCost<=0||row.fees<0||!/^[a-f0-9]{64}$/.test(row.rawHash))throw Error('导入持仓记录或账户身份不可核验');
+    const id=identity(row),old=result.get(id),time=Date.parse(row.asOf);
+    if(!old||time>Date.parse(old.row.asOf))result.set(id,{row,ambiguous:false});
+    else if(time===Date.parse(old.row.asOf)&&row.rawHash!==old.row.rawHash)old.ambiguous=true;
+   }
+   return result;
+  };
+  const left=latest(before.rows),right=latest(after.rows),keys=[...new Set([...left.keys(),...right.keys()])].sort();
+  const projection=(row:ImportedPortfolioRow|undefined)=>row?{id:row.id,asOf:row.asOf,quantity:row.quantity,price:row.price,averageCost:row.averageCost,fees:row.fees,rawHash:row.rawHash}:null;
+  const positions=keys.map(id=>{
+   const a=left.get(id),b=right.get(id),row=(b||a)!.row;
+   let reason='';
+   if(a?.ambiguous||b?.ambiguous)reason='同一标的、币种和时点存在冲突记录，无法比较';
+   else if(!a||!b)reason='缺少一侧同币种的明确持仓观察，不按零持仓补齐';
+   else if(Date.parse(b.row.asOf)<=Date.parse(a.row.asOf))reason='后一个版本没有更新的同币种观察，旧记录不代表最新持仓';
+   const quantityChange=reason?null:b!.row.quantity-a!.row.quantity;
+   if(quantityChange!==null&&!Number.isFinite(quantityChange))reason='数量差异超出可计算范围';
+   const valueChange=!reason&&['stocks','crypto'].includes(row.market)?b!.row.quantity*b!.row.price-a!.row.quantity*a!.row.price:null;
+   return {market:row.market,instrument:row.instrument,currency:row.currency,status:reason?'unknown':'comparable',reason:reason||'同一标的和币种的两次已保存观察；数量变化不等于成交',before:projection(a?.row),after:projection(b?.row),quantityChange:reason?null:quantityChange,marketValueChange:valueChange!==null&&Number.isFinite(valueChange)?valueChange:null,
+    valueReason:!reason&&['stocks','crypto'].includes(row.market)&&valueChange!==null&&Number.isFinite(valueChange)?'观察市值差，不等于收益或现金流':'缺少可比观察、合约单位或可计算数值，市值差未知'};
+  });
+  return {dataStatus:'partial',executionEnabled:false,versions:{before:{id:before.id,number:before.number,contentHash:before.contentHash},after:{id:after.id,number:after.number,contentHash:after.contentHash}},positions,
+   cashFlows:{status:'unknown',amount:null,reason:'导入持仓快照未提供完整交易、出入金、费用、股息及持仓批次，不能对账现金流'},
+   reason:'仅比较所选同账户版本中明确保存的持仓观察；未出现的新记录不代表零持仓，数量和市值变化不能推断成交、收益、现金流或公司行动。'};
  }
 }
