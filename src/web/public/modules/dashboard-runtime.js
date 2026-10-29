@@ -10943,6 +10943,37 @@ function workspaceFallbackNavigation(scope) {
   return groups;
 }
 
+function canOpenWorkspaceShortcut(entry) {
+  if (window.mm_isLoggedIn !== true || !entry || !isMarketScope(entry.market)) return false;
+  if (entry.market === 'watchlist' && entry.workspace === 'watchlist') return !window.mm_isGuest;
+  if (window.mm_isGuest && ['paper','orders','positions','action-center','research-lab'].includes(entry.workspace)) return false;
+  const groups = workspaceNavigationState.get(entry.market)?.groups || workspaceFallbackNavigation(entry.market);
+  return groups.some(group => group.items.some(item => item.id === entry.workspace && (!item.requiresAdmin || !window.mm_isGuest)));
+}
+function sessionWorkspaceShortcuts() {
+  return window.MoneyWorkspaceHistory?.shortcutsForSession(window, canOpenWorkspaceShortcut) || null;
+}
+function requireWorkspaceShortcuts() {
+  const shortcuts = sessionWorkspaceShortcuts();
+  if (!shortcuts) throw new Error('本机工作区偏好不可用');
+  return shortcuts;
+}
+window.mmWorkspaceShortcuts = {
+  current: () => ({ market: activeMarketScope, workspace: activeWorkspaceId }),
+  state: () => sessionWorkspaceShortcuts()?.get() || { favorites: [], recent: [], home: null },
+  label: entry => canOpenWorkspaceShortcut(entry) ? `${MARKET_SCOPES.find(item => item.id === entry.market)?.label || entry.market} · ${WORKSPACE_ITEM_CATALOG[entry.workspace]?.[1] || entry.workspace}` : null,
+  toggleFavorite: entry => requireWorkspaceShortcuts().toggleFavorite(entry),
+  setHome: entry => requireWorkspaceShortcuts().setHome(entry),
+  clearHome: () => requireWorkspaceShortcuts().clearHome(),
+  open: entry => {
+    if (!canOpenWorkspaceShortcut(entry)) return false;
+    if (entry.market === 'watchlist' && entry.workspace === 'watchlist') { setMarketScope('watchlist'); return true; }
+    if (entry.market !== activeMarketScope) setMarketScope(entry.market, { openTab: false });
+    window.openWorkspace(entry.workspace);
+    return true;
+  },
+};
+
 function workspaceMenuMarkup(groups) {
   return groups.map(group => `<section class="workspace-group" data-workspace-group="${group.id}"><div class="workspace-group-label">${marketResearchEscape(group.label)}</div>${group.items.map(item => `<button type="button" class="workspace-item${item.id === activeWorkspaceId ? ' active' : ''}" data-workspace-id="${item.id}" onclick="openWorkspace('${item.id}')" aria-current="${item.id === activeWorkspaceId ? 'page' : 'false'}"><span class="workspace-item-icon">${marketResearchEscape(item.icon)}</span><span class="workspace-item-label">${marketResearchEscape(item.label)}</span></button>`).join('')}</section>`).join('');
 }
@@ -13574,6 +13605,7 @@ async function startDashboard() {
   markMmPerformanceStage('theme-start');
   initTheme();
   markMmPerformanceStage('theme-end');
+  window.MoneyWorkspaceHistory?.applyHome(window, sessionWorkspaceShortcuts());
   activeMarketScope = readInitialMarketScope();
   restoreWorkspaceContextFromUrl();
   markMmPerformanceStage('navigation-start');
@@ -13597,10 +13629,12 @@ async function startDashboard() {
   markMmPerformanceStage('history-install-start');
   window.MoneyWorkspaceHistory?.install({window,
     current:()=>({market:activeMarketScope,workspace:activeWorkspaceId,instrument:currentInstrumentId}),
-    canRestore:entry=>(workspaceNavigationState.get(entry.market)?.groups||workspaceFallbackNavigation(entry.market)).some(group=>group.items.some(item=>item.id===entry.workspace&&(!item.requiresAdmin||window.mm_isLoggedIn===true&&!window.mm_isGuest)))&&(!window.mm_isGuest||!['paper','orders','positions','action-center','research-lab'].includes(entry.workspace)),
+    canRestore:canOpenWorkspaceShortcut,
     restore:entry=>{setMarketScope(entry.market,{openTab:false});history.replaceState({mmWorkspace:entry},'',entry.url);restoreWorkspaceContextFromUrl();renderNavigationState();window.openWorkspace(activeWorkspaceId,{fromHistory:true});},
     onError:reason=>window.showToast?.(reason,'info'),
   });
+  window.MoneyWorkspaceHistory?.observeShortcuts(window, sessionWorkspaceShortcuts, () => window.mmWorkspaceShortcuts.current());
+  try { sessionWorkspaceShortcuts()?.visit(window.mmWorkspaceShortcuts.current()); } catch {}
   markMmPerformanceStage('history-install-end');
 }
 for (const [name, original] of [['drawCandles', drawCandles], ['drawStockKline', drawStockKline]]) {

@@ -140,6 +140,11 @@
     holder.setAttribute('aria-label', '快捷命令');
     holder.innerHTML = '<div class="mm-command-actions-head"><strong>快捷操作</strong><span>Ctrl/⌘ K 打开 · 输入代码可搜索</span></div><div class="mm-command-actions-grid"></div>';
     panel.insertBefore(holder, results);
+    const input = document.getElementById('global-search-input');
+    const syncSearchActions = () => { holder.hidden = Boolean(input?.value.trim()); };
+    input?.addEventListener('input', syncSearchActions);
+    input?.addEventListener('focus', syncSearchActions);
+    syncSearchActions();
     const commands = [
       { label: '回到驾驶舱', icon: '⌂', run: () => window.openWorkspace?.('overview') },
       { label: '打开自选', icon: '☆', run: () => window.openWorkspace?.('watchlist') },
@@ -171,6 +176,54 @@
     holder.addEventListener('keydown', event => {
       if (event.key === 'Escape') window.closeGlobalSearch?.();
     });
+  }
+
+  function installWorkspaceShortcuts() {
+    const holder = document.getElementById('mm-command-actions');
+    if (!holder || holder.querySelector('[data-workspace-shortcuts]')) return;
+    const panel = document.createElement('section');
+    panel.className = 'mm-workspace-shortcuts';
+    panel.dataset.workspaceShortcuts = '';
+    panel.setAttribute('aria-label', '工作区快捷入口');
+    panel.innerHTML = '<div class="mm-shortcuts-heading"><strong>工作区快捷入口</strong><div><button type="button" data-shortcut-favorite aria-pressed="false">收藏当前</button><button type="button" data-shortcut-home aria-pressed="false">设为首页</button></div></div><p class="mm-shortcuts-note">仅保存在本机；首页不会覆盖链接指定的工作区。</p><div class="mm-shortcuts-lists"><div><span>收藏</span><div data-shortcut-favorites></div></div><div><span>最近访问</span><div data-shortcut-recent></div></div></div><p role="status" aria-live="polite" data-shortcut-status></p>';
+    holder.append(panel);
+    const favorite = panel.querySelector('[data-shortcut-favorite]'), home = panel.querySelector('[data-shortcut-home]');
+    const status = panel.querySelector('[data-shortcut-status]');
+    const equal = (a,b) => !!a && !!b && a.market === b.market && a.workspace === b.workspace;
+    const render = () => {
+      const api = window.mmWorkspaceShortcuts;
+      panel.hidden = window.mm_isLoggedIn !== true || !api;
+      if (panel.hidden) return;
+      const current = api.current(), state = api.state(), valid = !!api.label(current);
+      const selected = (state.favorites || []).some(row => equal(row,current)), isHome = equal(state.home,current);
+      favorite.disabled = home.disabled = !valid;
+      favorite.textContent = selected ? '取消收藏' : '收藏当前'; favorite.setAttribute('aria-pressed',String(selected));
+      home.textContent = isHome ? '取消首页' : '设为首页'; home.setAttribute('aria-pressed',String(isHome));
+      for (const [selector, rows] of [['[data-shortcut-favorites]',state.favorites],['[data-shortcut-recent]',state.recent]]) {
+        const list = panel.querySelector(selector); list.replaceChildren();
+        for (const row of Array.isArray(rows) ? rows : []) {
+          const label = api.label(row); if (!label) continue;
+          const button = document.createElement('button'); button.type = 'button'; button.dataset.shortcutOpen = '';
+          button.dataset.market = row.market; button.dataset.workspace = row.workspace; button.textContent = label; list.append(button);
+        }
+        if (!list.childElementCount) { const empty = document.createElement('span'); empty.textContent = '暂无'; list.append(empty); }
+      }
+    };
+    panel.addEventListener('click', event => {
+      const button = event.target.closest('button'); if (!button || !panel.contains(button)) return;
+      const api = window.mmWorkspaceShortcuts;
+      try {
+        if (button.hasAttribute('data-shortcut-favorite')) { api.toggleFavorite(api.current()); status.textContent = '收藏已更新'; }
+        else if (button.hasAttribute('data-shortcut-home')) { if (equal(api.state().home,api.current())) { api.clearHome(); status.textContent = '已取消自定义首页'; } else { api.setHome(api.current()); status.textContent = '已设为本机首页'; } }
+        else if (button.hasAttribute('data-shortcut-open')) { if (!api.open({market:button.dataset.market,workspace:button.dataset.workspace})) throw Error('该工作区已不可用'); window.closeGlobalSearch?.(); }
+        render();
+      } catch (error) { status.textContent = error.message || '本机偏好不可用'; }
+    });
+    let pending = false;
+    const schedule = () => { if (pending) return; pending = true; queueMicrotask(() => { pending = false; render(); }); };
+    window.addEventListener('mm-workspace-context', schedule);
+    window.addEventListener('mm-auth-context-change', render);
+    render();
   }
 
   function installMobileLibraryDrawer() {
@@ -810,18 +863,19 @@
   window.MoneyMoneyExperience = window.MoneyMoneyExperience || {};
   window.MoneyMoneyExperience.installLayoutControls = installLayoutControls;
   window.MoneyMoneyExperience.installCommandPaletteActions = installCommandPaletteActions;
+  window.MoneyMoneyExperience.installWorkspaceShortcuts = installWorkspaceShortcuts;
   window.MoneyMoneyExperience.renderPublicDashboardSnapshot = renderPublicDashboardSnapshot;
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => {
     installLayoutControls(); installCommandPaletteActions(); installMobileLibraryDrawer(); installOfflineBanner();
-    installWatchlistToolbar(); installDigestWorkflow(); installAlertHistoryPreview(); installGuruHoldingsMatrix(); installMultiChartToggle();
+    installWorkspaceShortcuts(); installWatchlistToolbar(); installDigestWorkflow(); installAlertHistoryPreview(); installGuruHoldingsMatrix(); installMultiChartToggle();
     refreshScreenerMonitor();
     const shell = document.getElementById('market-workspace-shell');
     if (shell) new MutationObserver(() => refreshScreenerMonitor()).observe(shell, { attributes: true, attributeFilter: ['data-market-scope', 'data-workspace'] });
   }, { once: true });
   else {
     installLayoutControls(); installCommandPaletteActions(); installMobileLibraryDrawer(); installOfflineBanner();
-    installWatchlistToolbar(); installDigestWorkflow(); installAlertHistoryPreview(); installGuruHoldingsMatrix(); installMultiChartToggle();
+    installWorkspaceShortcuts(); installWatchlistToolbar(); installDigestWorkflow(); installAlertHistoryPreview(); installGuruHoldingsMatrix(); installMultiChartToggle();
     refreshScreenerMonitor();
     const shell = document.getElementById('market-workspace-shell');
     if (shell) new MutationObserver(() => refreshScreenerMonitor()).observe(shell, { attributes: true, attributeFilter: ['data-market-scope', 'data-workspace'] });

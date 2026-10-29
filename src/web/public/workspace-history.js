@@ -17,6 +17,48 @@
       },
     };
   }
+  function createShortcuts(storage,canOpen){
+    const key='mm-workspace-shortcuts-v1', limit=8;
+    const shape=value=>{
+      if(!value||typeof value.market!=='string'||typeof value.workspace!=='string'||!/^[a-z-]{1,32}$/.test(value.market)||!/^[a-z-]{1,48}$/.test(value.workspace))return null;
+      return {market:value.market,workspace:value.workspace};
+    };
+    const allowed=row=>{try{return !!row&&canOpen(row)===true;}catch{return false;}};
+    const same=(a,b)=>a.market===b.market&&a.workspace===b.workspace;
+    const list=value=>{
+      if(!Array.isArray(value))return [];
+      const rows=[];for(const item of value.slice(0,100)){const row=shape(item);if(row&&!rows.some(existing=>same(existing,row)))rows.push(row);if(rows.length===limit)break;}return rows;
+    };
+    const read=()=>{try{const raw=JSON.parse(storage.getItem(key)||'null');if(raw?.version!==1)return {favorites:[],recent:[],home:null};return {favorites:list(raw.favorites),recent:list(raw.recent),home:shape(raw.home)};}catch{return {favorites:[],recent:[],home:null};}};
+    const get=()=>{const state=read();return {favorites:state.favorites.filter(allowed),recent:state.recent.filter(allowed),home:allowed(state.home)?state.home:null};};
+    const write=state=>storage.setItem(key,JSON.stringify({version:1,...state}));
+    const required=value=>{const row=shape(value);if(!allowed(row))throw Error('该工作区不可用或没有访问权限');return row;};
+    return {
+      get,
+      visit(value){const row=required(value),state=read();if(state.recent[0]&&same(state.recent[0],row))return;state.recent=[row,...state.recent.filter(item=>!same(item,row))].slice(0,limit);write(state);},
+      toggleFavorite(value){const row=required(value),state=read(),exists=state.favorites.some(item=>same(item,row));if(exists)state.favorites=state.favorites.filter(item=>!same(item,row));else{if(state.favorites.length>=limit)throw Error('收藏已满，请先移除一个工作区');state.favorites.push(row);}write(state);return !exists;},
+      setHome(value){const state=read();state.home=required(value);write(state);},
+      clearHome(){const state=read();state.home=null;write(state);},
+    };
+  }
+  function shortcutsForSession(w,canOpen){
+    if(w.mm_isLoggedIn!==true)return null;
+    try{return createShortcuts(w.mm_isGuest===true?w.sessionStorage:w.localStorage,canOpen);}catch{return null;}
+  }
+  function applyHome(w,shortcuts){
+    if(!shortcuts)return false;
+    const params=new URLSearchParams(w.location.search);
+    if(['market','workspace','instrument','sharedWorkspace','timeframe'].some(key=>params.has(key)))return false;
+    const home=shortcuts.get().home;if(!home)return false;
+    params.set('market',home.market);params.set('workspace',home.workspace);
+    try{w.history.replaceState(w.history.state,'',`${w.location.pathname}?${params}${w.location.hash}`);return true;}catch{return false;}
+  }
+  function observeShortcuts(w,currentShortcuts,current){
+    let pending=false,disposed=false;
+    const change=()=>{if(pending||disposed)return;pending=true;queueMicrotask(()=>{pending=false;if(disposed)return;try{currentShortcuts()?.visit(current());}catch{}});};
+    w.addEventListener('mm-workspace-context',change);
+    return ()=>{disposed=true;w.removeEventListener('mm-workspace-context',change);};
+  }
   function install(options){
     const w=options.window,history=w.history;let disposed=false,restoring=false,pending=false,last=null,queuedTarget=null;
     const contextKey=row=>JSON.stringify([row.market,row.workspace,row.instrument||null]);
@@ -57,5 +99,5 @@
     last=capture();write(last);w.addEventListener('mm-workspace-context',change);w.addEventListener('popstate',pop);w.addEventListener('scroll',scroll,{passive:true,capture:true});
     return {dispose(){disposed=true;w.removeEventListener('mm-workspace-context',change);w.removeEventListener('popstate',pop);w.removeEventListener('scroll',scroll,true);}};
   }
-  return {install,createPreferenceJournal};
+  return {install,createPreferenceJournal,createShortcuts,shortcutsForSession,applyHome,observeShortcuts};
 });

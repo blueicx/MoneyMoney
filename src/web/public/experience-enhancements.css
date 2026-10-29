@@ -126,9 +126,24 @@ html[data-mm-density="compact"] .main { gap: 8px; }
 html[data-mm-density="compact"] .main > * { margin-bottom: 8px !important; }
 html[data-mm-density="wide"] .workspace-main { padding-inline: clamp(18px,2vw,38px); }
 
+#global-search-overlay .global-search-panel { overflow-y: auto; overscroll-behavior: contain; }
 .mm-command-actions { margin: 0 0 12px; padding: 12px; border: 1px solid var(--border); border-radius: 13px; background: color-mix(in srgb,var(--bg-card) 70%,transparent); }
 .mm-command-actions-head { display: flex; justify-content: space-between; gap: 10px; margin-bottom: 8px; color: var(--text-secondary); font-size: 11px; }
 .mm-command-actions-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(120px,1fr)); gap: 6px; }
+.mm-workspace-shortcuts { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
+.mm-shortcuts-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.mm-shortcuts-heading > div, .mm-shortcuts-lists > div > div { display: flex; flex-wrap: wrap; gap: 6px; }
+.mm-workspace-shortcuts button { min-height: 32px; padding: 5px 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-card); color: var(--text); cursor: pointer; text-align: left; }
+.mm-workspace-shortcuts button[aria-pressed="true"] { border-color: var(--purple); color: var(--purple); }
+.mm-workspace-shortcuts button:focus-visible { outline: 2px solid var(--purple); outline-offset: 2px; }
+.mm-workspace-shortcuts button:disabled { opacity: .55; cursor: not-allowed; }
+.mm-shortcuts-note, .mm-workspace-shortcuts [role="status"], .mm-shortcuts-lists > div > span { color: var(--text-secondary); font-size: 12px; }
+.mm-shortcuts-note { margin: 7px 0; }
+.mm-shortcuts-lists { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,190px),1fr)); gap: 10px; }
+.mm-shortcuts-lists > div > span { display: block; margin-bottom: 5px; }
+.mm-shortcuts-lists > div > div > span { color: var(--text-secondary); font-size: 12px; }
+.mm-workspace-shortcuts [role="status"] { margin: 6px 0 0; }
+@media (max-width: 640px) { .mm-workspace-shortcuts button { min-height: 44px; } }
 .mm-command-action { padding: 7px 9px; text-align: left; font-size: 12px; }
 #mm-mobile-library-toggle { display: none; }
 .mm-mobile-library-backdrop { display: none; }
