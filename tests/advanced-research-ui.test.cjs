@@ -123,3 +123,23 @@ test('saved bill comparison presents exact quantities and retrospective evidence
   imports.querySelector('[name=accountId]').value='other';imports.querySelector('[name=accountId]').dispatchEvent(new w.Event('input',{bubbles:true}));assert.equal(output.textContent,'');
  }finally{dom.window.close();}
 });
+
+test('lot preview uses explicit saved references and user-entered remaining quantity',async()=>{
+ const dom=new JSDOM('<div id="market-workspace-shell" data-workspace="research-lab" data-market-scope="stocks"><div id="mm-research-lab"></div></div>',{url:'http://localhost/',runScripts:'outside-only'}),w=dom.window,calls=[];
+ Object.defineProperty(w.document,'hidden',{value:false});w.mm_isLoggedIn=true;w.mm_isGuest=false;
+ const candidate={recordId:'record-1',recordHash:'b'.repeat(64),sourceId:'<img src=x>',sourceName:'账单',at:'2026-01-02T00:00:00Z',confirmedAt:'2026-02-01T00:00:00Z',originalQuantity:2,eligible:true,retrospective:true};let forceError=false;
+ w.fetch=async(url,options={})=>{const path=String(url),body=options.body?JSON.parse(options.body):null;calls.push({url:path,method:options.method||'GET',body});if(path.endsWith('/lots/preview')&&forceError)return {ok:false,json:async()=>({success:false,reason:'账单版本已变化，请重新对照'})};let data;
+  if(path.includes('/versions?'))data=[{id:'v1',number:1},{id:'v2',number:2}];
+  else if(path.endsWith('/lots/preview'))data={candidates:[candidate],selectedLots:body.lots,assumedQuantity:body.lots.length?'1':null,unexplainedQuantity:body.lots.length?'2':null,status:body.lots.length?'partial':'unknown',reason:'用户输入的假设',contentHash:'c'.repeat(64)};
+  else data={reason:'证据不完整',contentHash:'a'.repeat(64),ledgerRevision:1,correctionRevision:0,byCurrency:{},unassignedTrades:[],positions:[{market:'stocks',instrument:'stock:us:AAPL',currency:'USD',status:'partial',after:{quantity:3},observedQuantityChange:'1',recordedTradeQuantityChange:'1',unexplainedQuantityChange:'0',reason:'事后证据',tradeEvidence:[],currencyConflicts:[]}]};
+  return {ok:true,json:async()=>({success:true,data})};};
+ try{w.eval(fs.readFileSync('src/web/public/advanced-research-workspace.js','utf8'));w.document.dispatchEvent(new w.Event('DOMContentLoaded'));const panel=w.document.querySelector('[data-advanced-research]'),imports=[...panel.querySelectorAll('details')].find(item=>item.querySelector('summary').textContent==='持仓文件导入账本'),find=(host,label)=>[...host.querySelectorAll('button')].find(item=>item.textContent===label);
+  imports.querySelector('[name=accountSource]').value='manual';imports.querySelector('[name=accountId]').value='main';find(imports,'载入可对照版本').click();await new Promise(resolve=>setTimeout(resolve,15));find(imports,'对照已保存账单').click();await new Promise(resolve=>setTimeout(resolve,15));
+  const card=imports.querySelector('[data-cashflow-reconcile-position]');find(card,'选择批次证据').click();await new Promise(resolve=>setTimeout(resolve,15));const select=card.querySelector('[name=lotCandidate]');assert.ok(select);select.value='0';card.querySelector('[name=lotQuantity]').value='1';find(card,'加入批次假设').click();await new Promise(resolve=>setTimeout(resolve,10));find(card,'计算批次差异').click();await new Promise(resolve=>setTimeout(resolve,15));
+  const request=calls.filter(call=>call.url.endsWith('/lots/preview')).at(-1);assert.deepEqual(request.body.lots,[{recordId:'record-1',recordHash:'b'.repeat(64),sourceId:'<img src=x>',remainingQuantity:1}]);assert.equal(request.body.reconciliationHash,'a'.repeat(64));
+  const output=card.querySelector('[data-lot-preview-output]');assert.match(output.textContent,/假设.*1/);assert.match(output.textContent,/差异.*2/);assert.match(output.textContent,/事后/);assert.match(output.textContent,/2026-02-01/);assert.match(output.textContent,/b{64}/);assert.equal(output.querySelector('img'),null);
+  forceError=true;find(card,'计算批次差异').click();await new Promise(resolve=>setTimeout(resolve,15));assert.doesNotMatch(output.textContent,/与持仓观察的差异 2/);assert.match(panel.querySelector('[data-advanced-status]').textContent,/版本已变化/);
+  find(card,'选择批次证据').click();await new Promise(resolve=>setTimeout(resolve,15));assert.equal(output.textContent,'','failed reload must not retain stale candidate controls');
+  imports.querySelector('[name=accountId]').value='other';imports.querySelector('[name=accountId]').dispatchEvent(new w.Event('input',{bubbles:true}));assert.equal(imports.querySelector('[data-cashflow-reconcile-output]').textContent,'');
+ }finally{dom.window.close();}
+});

@@ -67,6 +67,7 @@ import { PortfolioImportLedgerStore } from '../features/portfolio-import-ledger'
 import { createPortfolioImportLedgerRouter } from './portfolio-import-ledger-routes';
 import { CashflowLedger } from '../features/portfolio-cashflow-ledger';
 import { CashflowCorrections } from '../features/portfolio-cashflow-corrections';
+import { previewPortfolioLots } from '../features/portfolio-lot-preview';
 import { reconcileCashflowEvidence } from '../features/portfolio-cashflow-reconciliation';
 import { createPortfolioCashflowRouter } from './portfolio-cashflow-routes';
 import { CompanyMacroResearchStore } from '../features/company-macro-research';
@@ -582,7 +583,8 @@ const cashflowCorrections=new CashflowCorrections(stateStore,{
  account:(source,id)=>{const version=portfolioImportLedgerStore.current(source,id).version;return version?{id:version.id,number:version.number,contentHash:version.contentHash}:null;},
 });
 app.use('/api/research/portfolio-cashflow-ledger',createPortfolioCashflowRouter(cashflowLedger,verifyCsrfRequest,
- (source,id,before,after)=>stateStore.transaction(()=>reconcileCashflowEvidence(portfolioImportLedgerStore,cashflowLedger,source,id,before,after,cashflowCorrections)),cashflowCorrections));
+ (source,id,before,after)=>stateStore.transaction(()=>reconcileCashflowEvidence(portfolioImportLedgerStore,cashflowLedger,source,id,before,after,cashflowCorrections)),cashflowCorrections,
+ input=>stateStore.transaction(()=>previewPortfolioLots(portfolioImportLedgerStore,cashflowLedger,cashflowCorrections,input))));
 const companyMacroResearchStore=new CompanyMacroResearchStore(stateStore,{evidence:id=>decisionIntelligenceStore.getEvidence(id)});
 const evidenceResearchAssistant=new EvidenceResearchAssistant(stateStore,{evidence:id=>decisionIntelligenceStore.getEvidence(id)});
 app.use('/api/research/advanced',createAdvancedResearchRouter({company:companyMacroResearchStore,assistant:evidenceResearchAssistant,csrfValid:verifyCsrfRequest}));
