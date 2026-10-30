@@ -7,6 +7,7 @@ const {BalanceObservations}=require('../src/features/portfolio-balance-observati
 const {previewPortfolioHedging}=require('../src/features/portfolio-hedging');
 const {calculateOptionPayoff,calculateOptionScenario,calculateProtectivePutScenario}=require('../src/features/options-market');
 const {createPortfolioHedgingRouter}=require('../src/web/portfolio-hedging-routes');
+let PortfolioHedgeStore;try{({PortfolioHedgeStore}=require('../src/features/portfolio-hedge-store'));}catch(error){if(error.code!=='MODULE_NOT_FOUND')throw error;}
 
 const stable=value=>Array.isArray(value)?`[${value.map(stable).join(',')}]`:value&&typeof value==='object'?`{${Object.entries(value).sort(([left],[right])=>left.localeCompare(right)).map(([key,item])=>`${JSON.stringify(key)}:${stable(item)}`).join(',')}}`:JSON.stringify(value);
 const hash=value=>crypto.createHash('sha256').update(stable(value)).digest('hex');
@@ -167,4 +168,59 @@ test('malformed and overflowing assumptions are rejected without publishing a pa
  assert.throws(()=>run({unexpected:true}),/字段/);assert.throws(()=>run({shockPct:'-20.1'}),/-20/);assert.throws(()=>run({reducePct:'100.1'}),/0–100/);assert.throws(()=>run({feeBps:'10001'}),/10000/);
  assert.throws(()=>run({option:{snapshotId:'x',contract:'y',contracts:'1.5',multiplier:'100',elapsedDays:'0',ivShiftPctPoints:'0',ratePct:'0',dividendYieldPct:'0',feePerContractUsd:'0'}}),/整数/);
  assert.throws(()=>run({shockPct:'1e309'}),/十进制/);
+}));
+
+test('confirmed hedge assumptions retain evidence and support idempotent retry after restart',async()=>fixture(async({state,run,goodChain,imports,balances})=>{
+ assert.equal(typeof PortfolioHedgeStore,'function','hedge assumption history missing');let clock=Date.parse(fetchedAt)+60000;
+ const input={accountSource:'manual',accountId:'main',balanceId:balances.list('manual','main').records[0].id,market:'stocks',instrument:'stock:us:AAPL',shockPct:'-10',reducePct:'50',feeBps:'100',option:{snapshotId:goodChain.id,contract:'AAPL261218P00100000',contracts:'1',multiplier:'100',elapsedDays:'1',ivShiftPctPoints:'0',ratePct:'0',dividendYieldPct:'0',feePerContractUsd:'1'}};
+ const preview=body=>run(body,{}, {now:()=>clock}),store=new PortfolioHedgeStore(state,preview,()=>clock),p=store.preview(input),audits=state.listAudits(1000).length,version=imports.current('manual','main').version.contentHash;
+ assert.equal(p.expectedRevision,0);assert.equal(p.scenarios.find(row=>row.id==='protective-option').status,'modeled');assert.equal(store.list('manual','main').revision,0);
+ assert.throws(()=>store.confirm(input,p.contentHash,0,'hedge-save-1',false,p.confirmationToken,p.expiresAt,'admin'),/同意|确认/);
+ clock+=1000;const saved=store.confirm(input,p.contentHash,0,'hedge-save-1',true,p.confirmationToken,p.expiresAt,'admin');assert.equal(saved.revision,1);assert.equal(saved.preview.contentHash,p.contentHash);assert.equal(saved.preview.optionSnapshotHash,undefined);assert.equal(saved.preview.scenarios.find(row=>row.id==='protective-option').option.snapshotHash,goodChain.contentHash);assert.equal(state.listAudits(1000).length,audits+1);
+ clock+=360000;const reopened=new PortfolioHedgeStore(state,preview,()=>clock);assert.deepEqual(reopened.confirm(input,p.contentHash,0,'hedge-save-1',true,p.confirmationToken,p.expiresAt,'admin'),saved);assert.equal(reopened.get('manual','main',saved.id).evidenceStatus,'needs_review');assert.equal(imports.current('manual','main').version.contentHash,version);assert.equal(state.get('paper-ledger'),null);
+}));
+
+test('hedge confirmation rejects tampering, stale evidence and competing revisions',async()=>fixture(async({state,run,balances})=>{
+ assert.equal(typeof PortfolioHedgeStore,'function','hedge assumption history missing');let clock=Date.parse(fetchedAt)+60000;const preview=body=>run(body,{}, {now:()=>clock}),store=new PortfolioHedgeStore(state,preview,()=>clock),input={accountSource:'manual',accountId:'main',balanceId:balances.list('manual','main').records[0].id,market:'stocks',instrument:'stock:us:AAPL',shockPct:'-10',reducePct:'50',feeBps:'100'},p=store.preview(input);
+ assert.throws(()=>store.confirm({...input,reducePct:'49'},p.contentHash,0,'hedge-save-1',true,p.confirmationToken,p.expiresAt,'admin'),/凭据|Hash|预览/);assert.throws(()=>store.confirm(input,p.contentHash,0,'hedge-save-1',true,'0'.repeat(64),p.expiresAt,'admin'),/凭据/);
+ const saved=store.confirm(input,p.contentHash,0,'hedge-save-1',true,p.confirmationToken,p.expiresAt,'admin');assert.throws(()=>store.confirm(input,p.contentHash,0,'hedge-save-2',true,p.confirmationToken,p.expiresAt,'admin'),/版本/);assert.throws(()=>store.confirm({...input,reducePct:'49'},p.contentHash,0,'hedge-save-1',true,p.confirmationToken,p.expiresAt,'admin'),/幂等/);assert.equal(store.list('manual','main').revision,1);assert.throws(()=>store.get('manual','other',saved.id),/不存在/);
+ const another=store.preview(input);clock=another.expiresAt+1;assert.throws(()=>store.confirm(input,another.contentHash,1,'hedge-save-3',true,another.confirmationToken,another.expiresAt,'admin'),/过期/);
+}));
+
+test('hedge confirmation rolls back on audit failure',async()=>fixture(async({state,run,balances})=>{
+ assert.equal(typeof PortfolioHedgeStore,'function','hedge assumption history missing');const clock=Date.parse(fetchedAt)+60000,preview=body=>run(body,{}, {now:()=>clock}),store=new PortfolioHedgeStore(state,preview,()=>clock),input={accountSource:'manual',accountId:'main',balanceId:balances.list('manual','main').records[0].id,market:'stocks',instrument:'stock:us:AAPL',shockPct:'-10',reducePct:'50',feeBps:'100'},p=store.preview(input),failing={get:state.get.bind(state),set:state.set.bind(state),transaction:state.transaction.bind(state),get health(){return state.health;},appendAudit:()=>{throw Error('injected audit failure');}};
+ const bad=new PortfolioHedgeStore(failing,preview,()=>clock),bp=bad.preview(input);assert.throws(()=>bad.confirm(input,bp.contentHash,0,'hedge-fail-1',true,bp.confirmationToken,bp.expiresAt,'admin'),/injected audit failure/);assert.equal(store.list('manual','main').revision,0);assert.equal(store.confirm(input,p.contentHash,0,'hedge-save-1',true,p.confirmationToken,p.expiresAt,'admin').revision,1);
+}));
+
+test('hedge history detects record tampering and refuses a changed account before confirmation',async()=>fixture(async({state,run,balances,importRows})=>{
+ const clock=Date.parse(fetchedAt)+60000,calculate=body=>run(body,{}, {now:()=>clock}),store=new PortfolioHedgeStore(state,calculate,()=>clock),input={accountSource:'manual',accountId:'main',balanceId:balances.list('manual','main').records[0].id,market:'stocks',instrument:'stock:us:AAPL',shockPct:'-10',reducePct:'50',feeBps:'100'},p=store.preview(input),saved=store.confirm(input,p.contentHash,0,'hedge-tamper-1',true,p.confirmationToken,p.expiresAt,'admin'),pending=store.preview(input);
+ const key='portfolio-hedge-assumptions:v1:'+saved.accountKey,original=state.get(key),altered=structuredClone(original);altered.records[0].preview.position.quantity=999;state.set(key,altered);assert.throws(()=>store.list('manual','main'),/Hash|记录/);state.set(key,original);
+ await importRows([{market:'stocks',instrument:'AAPL',currency:'USD',quantity:11,averageCost:80,price:100,fees:0,asOf:'2026-01-02T00:00:00.000Z',accountSource:'manual',accountId:'main'}],1);
+ assert.throws(()=>store.confirm(input,pending.contentHash,1,'hedge-stale-1',true,pending.confirmationToken,pending.expiresAt,'admin'),/账户|版本|余额/);assert.equal(store.get('manual','main',saved.id).evidenceStatus,'needs_review');
+}));
+
+test('hedge confirmation rechecks the option snapshot and rejects expiry before the preview token expires',async()=>fixture(async({state,run,balances,goodChain})=>{
+ let clock=Date.parse(fetchedAt)+60000;const calculate=body=>run(body,{}, {now:()=>clock}),store=new PortfolioHedgeStore(state,calculate,()=>clock),input={accountSource:'manual',accountId:'main',balanceId:balances.list('manual','main').records[0].id,market:'stocks',instrument:'stock:us:AAPL',shockPct:'-10',reducePct:'50',feeBps:'100',option:{snapshotId:goodChain.id,contract:'AAPL261218P00100000',contracts:'1',multiplier:'100',elapsedDays:'1',ivShiftPctPoints:'0',ratePct:'0',dividendYieldPct:'0',feePerContractUsd:'1'}},p=store.preview(input);
+ goodChain.snapshot.spot=101;assert.throws(()=>store.confirm(input,p.contentHash,0,'hedge-stale-1',true,p.confirmationToken,p.expiresAt,'admin'),/Hash|证据/);goodChain.snapshot.spot=100;
+ clock=Date.parse(fetchedAt)+300001;assert.ok(clock<p.expiresAt);assert.throws(()=>store.confirm(input,p.contentHash,0,'hedge-stale-1',true,p.confirmationToken,p.expiresAt,'admin'),/Hash|证据/);assert.equal(store.list('manual','main').revision,0);
+}));
+
+test('two independent connections cannot confirm different hedges at the same revision',async()=>fixture(async({state,run,balances})=>{
+ const clock=Date.parse(fetchedAt)+60000,calculate=body=>run(body,{}, {now:()=>clock}),other=new SQLiteStateStore(state.health.databasePath,path.dirname(state.health.databasePath));
+ try{const one=new PortfolioHedgeStore(state,calculate,()=>clock),two=new PortfolioHedgeStore(other,calculate,()=>clock),input={accountSource:'manual',accountId:'main',balanceId:balances.list('manual','main').records[0].id,market:'stocks',instrument:'stock:us:AAPL',shockPct:'-10',reducePct:'50',feeBps:'100'},first=one.preview(input),second=two.preview({...input,reducePct:'25'});
+  one.confirm(input,first.contentHash,0,'hedge-race-1',true,first.confirmationToken,first.expiresAt,'admin');assert.throws(()=>two.confirm({...input,reducePct:'25'},second.contentHash,0,'hedge-race-2',true,second.confirmationToken,second.expiresAt,'admin'),/版本/);assert.equal(two.list('manual','main').revision,1);
+ }finally{other.close();}
+}));
+
+test('hedge history routes require admin, CSRF, explicit confirmation, version and idempotency',async()=>fixture(async({state,run,balances})=>{
+ const clock=Date.parse(fetchedAt)+60000,calculate=body=>run(body,{}, {now:()=>clock}),store=new PortfolioHedgeStore(state,calculate,()=>clock),app=express();app.use(express.json());app.use((req,_res,next)=>{req.user={role:req.get('x-role'),user:'fixture-admin'};next();});
+ app.use('/hedge',createPortfolioHedgingRouter({adminOnly:(req,res)=>{if(req.user.role!=='admin'){res.status(403).json({success:false});return false;}return true;},csrfValid:req=>req.get('x-csrf')==='yes',preview:calculate,store}));const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));
+ try{
+  const base='http://127.0.0.1:'+server.address().port+'/hedge',input={accountSource:'manual',accountId:'main',balanceId:balances.list('manual','main').records[0].id,market:'stocks',instrument:'stock:us:AAPL',shockPct:'-10',reducePct:'50',feeBps:'100'},headers={'content-type':'application/json','x-role':'admin','x-csrf':'yes'},post=(path,body,h=headers)=>fetch(base+path,{method:'POST',headers:h,body:JSON.stringify(body)});
+  assert.equal((await fetch(base+'?accountSource=manual&accountId=main',{headers:{'x-role':'guest'}})).status,403);assert.equal((await post('/preview',input,{...headers,'x-csrf':'no'})).status,403);
+  const previewResponse=await post('/preview',input);assert.equal(previewResponse.status,200);const preview=(await previewResponse.json()).data,body={input,previewHash:preview.contentHash,confirmationToken:preview.confirmationToken,expiresAt:preview.expiresAt,acknowledge:true},confirmHeaders={...headers,'if-match':String(preview.expectedRevision),'idempotency-key':'hedge-route-1'};
+  assert.equal((await post('/confirm',{...body,acknowledge:'true'},confirmHeaders)).status,400);assert.equal((await post('/confirm',body,{...confirmHeaders,'if-match':'bad'})).status,400);assert.equal((await post('/confirm',body,{...confirmHeaders,'x-role':'guest'})).status,403);
+  const confirmed=await post('/confirm',body,confirmHeaders);assert.equal(confirmed.status,200);const record=(await confirmed.json()).data;assert.equal(record.revision,1);assert.deepEqual((await (await post('/confirm',body,confirmHeaders)).json()).data,record);assert.equal((await post('/confirm',body,{...confirmHeaders,'idempotency-key':'hedge-route-2'})).status,409);
+  const list=await fetch(base+'?accountSource=manual&accountId=main',{headers:{'x-role':'admin'}});assert.equal(list.status,200);assert.match(list.headers.get('cache-control'),/no-store/);assert.equal((await list.json()).data.revision,1);const detail=await fetch(base+'/'+record.id+'?accountSource=manual&accountId=main',{headers:{'x-role':'admin'}});assert.equal(detail.status,200);assert.equal((await detail.json()).data.evidenceStatus,'current');
+ }finally{await new Promise(resolve=>server.close(resolve));}
 }));

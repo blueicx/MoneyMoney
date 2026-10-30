@@ -5,7 +5,7 @@ import type {BalanceObservations} from './portfolio-balance-observations';
 import type {PortfolioImportLedgerStore} from './portfolio-import-ledger';
 import type {SavedOptionChain} from './saved-stress-scenarios';
 
-type HedgeInput={
+export type HedgeInput={
  accountSource:string;
  accountId:string;
  balanceId:string;
@@ -111,11 +111,11 @@ export function previewPortfolioHedging(
    if(row.optionType!=='put'||!finite(row.strike)||row.strike<=0)throw Error('保护性合约必须是具有有效行权价的看跌期权');
    if(!row.instrumentName||!Number.isFinite(quoteTime)||quoteTime>fetchedAt||nowMs-quoteTime>300000||quality.status!=='quoted'||!finite(row.bidPrice)||!finite(row.askPrice)||row.askPrice<=0)throw Error('保护性合约报价缺失、过期或质量不足');
    if(!Number.isFinite(row.expiryMs)||row.expiryMs<=nowMs)throw Error('保护性合约已到期或期限无效');
-   const option=calculateProtectivePutScenario({spot:chain.snapshot.spot,multiplier,legs:[{row,action:'buy',contracts}],nowMs,underlyingSymbol:chain.snapshot.asset,scenario});
+   const option=calculateProtectivePutScenario({spot:chain.snapshot.spot,multiplier,legs:[{row,action:'buy',contracts}],nowMs:fetchedAt,underlyingSymbol:chain.snapshot.asset,scenario});
    const coveredUnderlying=safe(contracts*multiplier,'期权覆盖数量'),coveragePct=quantity?safe(Math.min(100,coveredUnderlying/quantity*100),'期权覆盖率'):0,modeledPnl=safe(positionShockPnl+option.pnlUsd,'期权组合冲击结果'),optionCost=safe(option.entryPremiumUsd+option.entryFeesUsd,'期权成本'),positionSpotDifferencePct=safe((chain.snapshot.spot-price)/price*100,'期权快照价格差'),fundingShortfall=Math.max(0,optionCost-cash),excessCoverage=Math.max(0,coveredUnderlying-quantity);
    scenarios.push({
-    id:'protective-option',label:'保护性看跌期权',status:'modeled',quantityAfter:format(quantity),cashRaised:0,cost:format(optionCost),modeledPnl:format(modeledPnl),lossReductionVsBaseline:format(safe(modeledPnl-positionShockPnl,'期权风险变化')),coveragePct:format(coveragePct),remainingExposure:null,reason:`欧式BSM近似；名义覆盖不等于风险消除，剩余敞口未估算。${excessCoverage>0?'合约名义数量超过持仓，超额部分具有独立期权风险。':''}${fundingShortfall>0?'所选现金余额不足以支付期权成本。':''}${savedQuoteTime?'':'来源报价时间未知，仅以抓取时间作为估值参考。'}不代表可成交、可提前行权或能完成指派保护。`,
-    option:{contract:row.instrumentName,snapshotId:chain.id,snapshotHash:chain.contentHash,fetchedAt:chain.fetchedAt,quoteTime:savedQuoteTime,quoteReferenceTime:referenceQuoteTime,quoteTimeBasis:savedQuoteTime?'saved-row':'capture',bid:row.bidPrice,ask:row.askPrice,impliedVolPct:row.impliedVolPct,contracts,multiplier,coveredUnderlying:format(coveredUnderlying),excessCoverage:format(excessCoverage),fundingStatus:fundingShortfall>0?'insufficient':'sufficient',fundingShortfall:format(fundingShortfall),snapshotSpot:chain.snapshot.spot,positionPrice:format(price),spotDifferencePct:format(positionSpotDifferencePct),modelValueUsd:option.modelValueUsd,pnlUsd:option.pnlUsd,entryPremiumUsd:option.entryPremiumUsd,entryFeesUsd:option.entryFeesUsd,greeks:option.greeks,assumptions:option.assumptions},
+    id:'protective-option',label:'保护性看跌期权',status:'modeled',quantityAfter:format(quantity),cashRaised:0,cost:format(optionCost),modeledPnl:format(modeledPnl),lossReductionVsBaseline:format(safe(modeledPnl-positionShockPnl,'期权风险变化')),coveragePct:format(coveragePct),remainingExposure:null,reason:`欧式BSM近似，以快照抓取时点为估值基准；名义覆盖不等于风险消除，剩余敞口未估算。${excessCoverage>0?'合约名义数量超过持仓，超额部分具有独立期权风险。':''}${fundingShortfall>0?'所选现金余额不足以支付期权成本。':''}${savedQuoteTime?'':'来源报价时间未知，仅以抓取时间作为估值参考。'}不代表可成交、可提前行权或能完成指派保护。`,
+    option:{contract:row.instrumentName,snapshotId:chain.id,snapshotHash:chain.contentHash,fetchedAt:chain.fetchedAt,valuationAt:chain.fetchedAt,quoteTime:savedQuoteTime,quoteReferenceTime:referenceQuoteTime,quoteTimeBasis:savedQuoteTime?'saved-row':'capture',bid:row.bidPrice,ask:row.askPrice,impliedVolPct:row.impliedVolPct,contracts,multiplier,coveredUnderlying:format(coveredUnderlying),excessCoverage:format(excessCoverage),fundingStatus:fundingShortfall>0?'insufficient':'unknown',fundingShortfall:format(fundingShortfall),snapshotSpot:chain.snapshot.spot,positionPrice:format(price),spotDifferencePct:format(positionSpotDifferencePct),modelValueUsd:option.modelValueUsd,pnlUsd:option.pnlUsd,entryPremiumUsd:option.entryPremiumUsd,entryFeesUsd:option.entryFeesUsd,greeks:option.greeks,assumptions:option.assumptions},
    });
   }catch(error){
    const reason=error instanceof Error?error.message:'保护性期权模型不可用';unavailable.push(reason);scenarios.push({id:'protective-option',label:'保护性看跌期权',status:'unavailable',reason});

@@ -73,6 +73,7 @@ import { BalanceObservations } from '../features/portfolio-balance-observations'
 import { reconcileBalanceEvidence } from '../features/portfolio-balance-reconciliation';
 import { latestRebalanceRows, previewPortfolioRebalancing } from '../features/portfolio-rebalancing';
 import { previewPortfolioHedging } from '../features/portfolio-hedging';
+import { PortfolioHedgeStore } from '../features/portfolio-hedge-store';
 import { createPortfolioHedgingRouter } from './portfolio-hedging-routes';
 import { reconcileCashflowEvidence } from '../features/portfolio-cashflow-reconciliation';
 import { createPortfolioCashflowRouter } from './portfolio-cashflow-routes';
@@ -625,13 +626,16 @@ app.use('/api/research/ai-evaluation-cohorts',createAiEvaluationCohortRouter(fro
 const savedStressSources=createSavedStressSourceAdapters({catalog:dataLakeCatalog,ledger:unifiedPaperLedgerStore});
 const savedStressScenarios=createStressScenarioStore({...savedStressSources,state:stateStore});
 app.use('/api/research/stress-scenarios',createStressScenarioRouter({store:savedStressScenarios,...savedStressSources}));
+const calculatePortfolioHedge=(body:any)=>previewPortfolioHedging(portfolioImportLedgerStore,portfolioBalances,body,{
+ loadOptionSnapshot:savedStressSources.loadOptionSnapshot,
+ isRegisteredOptionIdentity:savedStressSources.isRegisteredIdentity,
+});
+const portfolioHedgeStore=new PortfolioHedgeStore(stateStore,calculatePortfolioHedge);
 app.use('/api/research/portfolio-hedging',createPortfolioHedgingRouter({
  adminOnly,
  csrfValid:verifyCsrfRequest,
- preview:body=>previewPortfolioHedging(portfolioImportLedgerStore,portfolioBalances,body,{
-  loadOptionSnapshot:savedStressSources.loadOptionSnapshot,
-  isRegisteredOptionIdentity:savedStressSources.isRegisteredIdentity,
- }),
+ preview:calculatePortfolioHedge,
+ store:portfolioHedgeStore,
 }));
 app.use('/api/chart/bookmarks',createChartBookmarkRouter({list:market=>decisionIntelligenceStore.listWorkspaces(market as MarketId|undefined),get:id=>decisionIntelligenceStore.getWorkspace(id),save:row=>stateStore.transaction(()=>{if(decisionIntelligenceStore.listWorkspaces().length>=200)throw Error('工作区容量已达上限，未删除旧记录');return decisionIntelligenceStore.saveWorkspace(row);}),base:()=>process.env.PUBLIC_WEB_BASE_URL||telegramPublicBaseUrl()}));
 const researchBasisStore=new ResearchBasisStore(stateStore,scope=>{
