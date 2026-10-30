@@ -72,6 +72,8 @@ import { PortfolioLotStore } from '../features/portfolio-lot-store';
 import { BalanceObservations } from '../features/portfolio-balance-observations';
 import { reconcileBalanceEvidence } from '../features/portfolio-balance-reconciliation';
 import { latestRebalanceRows, previewPortfolioRebalancing } from '../features/portfolio-rebalancing';
+import { previewPortfolioHedging } from '../features/portfolio-hedging';
+import { createPortfolioHedgingRouter } from './portfolio-hedging-routes';
 import { reconcileCashflowEvidence } from '../features/portfolio-cashflow-reconciliation';
 import { createPortfolioCashflowRouter } from './portfolio-cashflow-routes';
 import { CompanyMacroResearchStore } from '../features/company-macro-research';
@@ -623,6 +625,14 @@ app.use('/api/research/ai-evaluation-cohorts',createAiEvaluationCohortRouter(fro
 const savedStressSources=createSavedStressSourceAdapters({catalog:dataLakeCatalog,ledger:unifiedPaperLedgerStore});
 const savedStressScenarios=createStressScenarioStore({...savedStressSources,state:stateStore});
 app.use('/api/research/stress-scenarios',createStressScenarioRouter({store:savedStressScenarios,...savedStressSources}));
+app.use('/api/research/portfolio-hedging',createPortfolioHedgingRouter({
+ adminOnly,
+ csrfValid:verifyCsrfRequest,
+ preview:body=>previewPortfolioHedging(portfolioImportLedgerStore,portfolioBalances,body,{
+  loadOptionSnapshot:savedStressSources.loadOptionSnapshot,
+  isRegisteredOptionIdentity:savedStressSources.isRegisteredIdentity,
+ }),
+}));
 app.use('/api/chart/bookmarks',createChartBookmarkRouter({list:market=>decisionIntelligenceStore.listWorkspaces(market as MarketId|undefined),get:id=>decisionIntelligenceStore.getWorkspace(id),save:row=>stateStore.transaction(()=>{if(decisionIntelligenceStore.listWorkspaces().length>=200)throw Error('工作区容量已达上限，未删除旧记录');return decisionIntelligenceStore.saveWorkspace(row);}),base:()=>process.env.PUBLIC_WEB_BASE_URL||telegramPublicBaseUrl()}));
 const researchBasisStore=new ResearchBasisStore(stateStore,scope=>{
   const market=scope.market as MarketId,ref=dataLakeCatalog.resolveInstrument(market,scope.instrument);

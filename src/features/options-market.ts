@@ -104,13 +104,19 @@ function optionUnderlyingSymbol(instrumentName: string): string | null {
   return separated?.[1] || null;
 }
 
-/** Estimate expiration payoff from verified two-sided quotes; this never places orders. */
-export function calculateOptionPayoff(input: { spot: number; multiplier: number; legs: OptionPayoffLeg[]; nowMs?: number; underlyingSymbol?: string }): OptionPayoffAnalysis {
+type OptionPayoffInput = { spot: number; multiplier: number; legs: OptionPayoffLeg[]; nowMs?: number; underlyingSymbol?: string };
+
+/** Estimate expiration payoff for the existing 2–4 leg interface; this never places orders. */
+export function calculateOptionPayoff(input: OptionPayoffInput): OptionPayoffAnalysis {
+  return calculateOptionPayoffForLegs(input, 2);
+}
+
+function calculateOptionPayoffForLegs(input: OptionPayoffInput, minimumLegs: 1 | 2): OptionPayoffAnalysis {
   const { spot, multiplier, legs } = input;
   const nowMs = Number.isFinite(input.nowMs) ? Number(input.nowMs) : Date.now();
   if (!Number.isFinite(spot) || spot <= 0) throw new Error('标的现价必须为正数');
   if (!Number.isInteger(multiplier) || multiplier < 1 || multiplier > 100_000) throw new Error('合约乘数必须为 1–100000 的整数');
-  if (!Array.isArray(legs) || legs.length < 2 || legs.length > 4) throw new Error('多腿试算需要 2–4 条期权腿');
+  if (!Array.isArray(legs) || legs.length < minimumLegs || legs.length > 4) throw new Error(minimumLegs === 2 ? '多腿试算需要 2–4 条期权腿' : '期权试算需要 1–4 条期权腿');
   if (legs.some(leg => !['buy', 'sell'].includes(leg.action) || !Number.isInteger(leg.contracts) || leg.contracts < 1 || leg.contracts > 100)) throw new Error('腿方向或合约数量无效');
   if (legs.some(leg => !['quoted', 'metrics-incomplete'].includes(leg.row.quoteQuality?.status || '') || !Number.isFinite(leg.row.bidPrice) || !Number.isFinite(leg.row.askPrice) || leg.row.bidPrice <= 0 || leg.row.askPrice < leg.row.bidPrice)) throw new Error('多腿试算只接受双边有效报价');
   const expiries = new Set(legs.map(leg => leg.row.expiryMs).filter((value): value is number => Number.isFinite(value)));
@@ -192,7 +198,17 @@ export interface OptionScenarioParameters {
 
 /** European BSM approximation only; not American exercise or an executable quote. */
 export function calculateOptionScenario(input: Parameters<typeof calculateOptionPayoff>[0] & {scenario:OptionScenarioParameters}) {
-  const payoff=calculateOptionPayoff(input),p=input.scenario,nowMs=input.nowMs ?? Date.now();
+  return calculateOptionScenarioForLegs(input, 2);
+}
+
+/** Single-leg model restricted to a long put for the protective-hedge research preview. */
+export function calculateProtectivePutScenario(input: Parameters<typeof calculateOptionPayoff>[0] & {scenario:OptionScenarioParameters}) {
+  if (!Array.isArray(input.legs) || input.legs.length !== 1 || input.legs[0]?.action !== 'buy' || input.legs[0]?.row?.optionType !== 'put') throw new Error('保护性期权模型只接受单腿买入看跌期权');
+  return calculateOptionScenarioForLegs(input, 1);
+}
+
+function calculateOptionScenarioForLegs(input: Parameters<typeof calculateOptionPayoff>[0] & {scenario:OptionScenarioParameters}, minimumLegs: 1 | 2) {
+  const payoff=calculateOptionPayoffForLegs(input,minimumLegs),p=input.scenario,nowMs=input.nowMs ?? Date.now();
   if(!p || Object.values(p).length<6 || [p.spotShockPct,p.elapsedDays,p.ivShiftPctPoints,p.ratePct,p.dividendYieldPct,p.feePerContractUsd].some(value=>typeof value!=='number'||!Number.isFinite(value)))throw Error('情景利率、股息率、费用及三变量必须明确输入有限数值假设');
   if(Math.abs(p.spotShockPct)>20||Math.abs(p.ivShiftPctPoints)>25||p.elapsedDays<0||p.ratePct<-10||p.ratePct>30||p.dividendYieldPct<0||p.dividendYieldPct>30||p.feePerContractUsd<0||p.feePerContractUsd>1000)throw Error('情景超出支持范围：价格±20%、IV±25个百分点，利率-10–30%、股息0–30%、费用0–1000');
   const remainingDays=(input.legs[0].row.expiryMs!-nowMs)/86400000;
