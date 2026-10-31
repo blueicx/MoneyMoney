@@ -74,6 +74,14 @@ interface LedgerVersion {
   contentHash:string;
 }
 
+export type PortfolioTimeEvidence={status:'verified'|'unknown';original:string|null;reason:string};
+type IndexedTimeEvidence=Map<string,{proof:PortfolioTimeEvidence;index:number}>;
+function observationTimeProof(proofs:IndexedTimeEvidence,row:ImportedPortfolioRow,maxIndex:number):PortfolioTimeEvidence {
+ const found=proofs.get(row.rawHash),proof=found&&found.index<=maxIndex?found.proof:null;
+ if(proof?.status==='verified')return parseEvidenceTimestamp(proof.original)===Date.parse(row.asOf)?proof:{status:'unknown',original:proof.original,reason:'原始来源时间与保存的观察时间不一致'};
+ return proof||{status:'unknown',original:null,reason:'未找到该版本或更早版本的可核验原始来源行'};
+}
+
 interface Dependencies {
   resolve:(market:string,instrument:string)=>{id:string;symbol:string}|null;
   companyActions?:(identity:{market:'stocks';instrument:string;asOf:string})=>{
@@ -140,6 +148,33 @@ export class PortfolioImportLedgerStore {
   const {contentHash,...payload}=row,{id:_id,...versionPayload}=payload;
   if(contentHash!==digest(payload)||id!=='portfolio_import_'+digest(versionPayload)||row.rawHashes.length!==row.rows.length)throw Error('导入账户版本Hash或ID不可核验');
   return structuredClone(row);
+ }
+ private timeEvidenceIndex(doc:LedgerDocument,key:string,source:string,account:string,until:number):IndexedTimeEvidence {
+  const proofs:IndexedTimeEvidence=new Map();
+  for(const [index,versionId] of doc.versions.slice(0,until+1).entries()){
+   const version=this.readVersion(versionId);
+   if(version.accountKey!==key||version.accountSource!==source||version.accountId!==account)throw Error('导入账户版本身份不一致');
+   const file=version.source;
+   if(!file||typeof file.content!=='string'||typeof file.fileHash!=='string'||file.fileHash!==version.fileHash||createHash('sha256').update(file.content).digest('hex')!==file.fileHash)continue;
+   let rawRows:unknown;try{rawRows=file.format==='json'?JSON.parse(file.content):file.format==='csv'?rowsFromCsv(file.content):null;}catch{continue;}
+   if(!Array.isArray(rawRows)||rawRows.length>5000)continue;
+   const retainedHashes=new Set(version.rawHashes);
+   for(const raw of rawRows){
+    const hash=digest(raw);if(!retainedHashes.has(hash)||proofs.has(hash))continue;
+    const original=raw&&typeof raw==='object'&&!Array.isArray(raw)&&typeof (raw as any).asOf==='string'?(raw as any).asOf:null,time=parseEvidenceTimestamp(original);
+    proofs.set(hash,{index,proof:Number.isFinite(time)?{status:'verified',original,reason:'来源原始行提供了有效日期和时区'}:{status:'unknown',original,reason:'原始行缺少可核验的完整日期、时间或时区'}});
+   }
+  }
+  return proofs;
+ }
+ observationTimeEvidence(accountSource:string,accountId:string,versionId:string,rawHashes:string[]):Record<string,PortfolioTimeEvidence>{
+  const source=String(accountSource||'').trim(),account=String(accountId||'').trim(),key=accountKey(source,account),doc=this.doc(key);
+  if(!source||!account||!doc||!Array.isArray(rawHashes)||rawHashes.length>5000||rawHashes.some(hash=>!/^[a-f0-9]{64}$/.test(hash)))throw Error('持仓时间证据请求无效');
+  const index=doc.versions.indexOf(versionId);if(index<0)throw Error('所选版本不属于该导入账户');
+  const version=this.readVersion(versionId);if(version.accountKey!==key||version.accountSource!==source||version.accountId!==account)throw Error('账户版本身份不一致');
+  const wanted=new Set(rawHashes),rows=new Map(version.rows.filter(row=>wanted.has(row.rawHash)).map(row=>[row.rawHash,row]));if(rawHashes.some(hash=>!rows.has(hash)))throw Error('持仓原始行不属于该导入版本');
+  const proofs=this.timeEvidenceIndex(doc,key,source,account,index);
+  return Object.fromEntries(rawHashes.map(hash=>[hash,observationTimeProof(proofs,rows.get(hash)!,index)]));
  }
  current(accountSource:string,accountId:string){
   const source=String(accountSource||'').trim(),id=String(accountId||'').trim();if(!source||!id)throw Error('需要明确账户来源和账户ID');
@@ -247,24 +282,8 @@ export class PortfolioImportLedgerStore {
   const before=this.readVersion(beforeId),after=this.readVersion(afterId);
   if(before.accountKey!==key||after.accountKey!==key||before.accountSource!==source||after.accountSource!==source||before.accountId!==account||after.accountId!==account)throw Error('账户版本身份不一致');
   if(!Number.isSafeInteger(before.number)||!Number.isSafeInteger(after.number)||before.number>=after.number)throw Error('请选择按时间顺序排列的两个不同版本');
-  type TimeEvidence={status:'verified'|'unknown';original:string|null;reason:string};
   const beforeIndex=doc.versions.indexOf(beforeId),afterIndex=doc.versions.indexOf(afterId);if(beforeIndex<0||afterIndex<=beforeIndex)throw Error('导入账户版本目录顺序不一致');
-  const proofs=new Map<string,{proof:TimeEvidence;index:number}>();
-  for(const [index,versionId] of doc.versions.slice(0,afterIndex+1).entries()){
-   const version=this.readVersion(versionId);
-   if(version.accountKey!==key||version.accountSource!==source||version.accountId!==account)throw Error('导入账户版本身份不一致');
-   const file=version.source;
-   if(!file||typeof file.content!=='string'||typeof file.fileHash!=='string'||file.fileHash!==version.fileHash||createHash('sha256').update(file.content).digest('hex')!==file.fileHash)continue;
-   let rawRows:unknown;
-   try{rawRows=file.format==='json'?JSON.parse(file.content):file.format==='csv'?rowsFromCsv(file.content):null;}catch{continue;}
-   if(!Array.isArray(rawRows)||rawRows.length>5000)continue;
-   const retainedHashes=new Set(version.rawHashes);
-   for(const raw of rawRows){
-    const hash=digest(raw);if(!retainedHashes.has(hash)||proofs.has(hash))continue;
-    const original=raw&&typeof raw==='object'&&!Array.isArray(raw)&&typeof (raw as any).asOf==='string'?(raw as any).asOf:null,time=parseEvidenceTimestamp(original);
-    proofs.set(hash,{index,proof:Number.isFinite(time)?{status:'verified',original,reason:'来源原始行提供了有效日期和时区'}:{status:'unknown',original,reason:'原始行缺少可核验的完整日期、时间或时区'}});
-   }
-  }
+  const proofs=this.timeEvidenceIndex(doc,key,source,account,afterIndex);
   const identity=(row:ImportedPortfolioRow)=>JSON.stringify([row.market,row.instrument,row.currency]);
   const latest=(rows:ImportedPortfolioRow[])=>{
    const result=new Map<string,{row:ImportedPortfolioRow;ambiguous:boolean}>();
@@ -277,7 +296,7 @@ export class PortfolioImportLedgerStore {
    return result;
   };
   const left=latest(before.rows),right=latest(after.rows),keys=[...new Set([...left.keys(),...right.keys()])].sort();
-  const timeEvidence=(row:ImportedPortfolioRow,maxIndex:number):TimeEvidence=>{const found=proofs.get(row.rawHash),proof=found&&found.index<=maxIndex?found.proof:null;if(proof?.status==='verified')return parseEvidenceTimestamp(proof.original)===Date.parse(row.asOf)?proof:{status:'unknown',original:proof.original,reason:'原始来源时间与保存的观察时间不一致'};return proof||{status:'unknown',original:null,reason:'未找到该版本或更早版本的可核验原始来源行'};};
+  const timeEvidence=(row:ImportedPortfolioRow,maxIndex:number)=>observationTimeProof(proofs,row,maxIndex);
   const projection=(row:ImportedPortfolioRow|undefined,index:number)=>row?{id:row.id,asOf:row.asOf,quantity:row.quantity,price:row.price,averageCost:row.averageCost,fees:row.fees,rawHash:row.rawHash,timeEvidence:timeEvidence(row,index)}:null;
   const positions=keys.map(id=>{
    const a=left.get(id),b=right.get(id),row=(b||a)!.row;

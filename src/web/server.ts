@@ -75,6 +75,8 @@ import { latestRebalanceRows, previewPortfolioRebalancing } from '../features/po
 import { previewPortfolioHedging } from '../features/portfolio-hedging';
 import { PortfolioHedgeStore } from '../features/portfolio-hedge-store';
 import { createPortfolioHedgingRouter } from './portfolio-hedging-routes';
+import { createPortfolioOptimizerService } from '../features/portfolio-optimizer-service';
+import { createPortfolioOptimizerRouter } from './portfolio-optimizer-routes';
 import { reconcileCashflowEvidence } from '../features/portfolio-cashflow-reconciliation';
 import { createPortfolioCashflowRouter } from './portfolio-cashflow-routes';
 import { CompanyMacroResearchStore } from '../features/company-macro-research';
@@ -637,6 +639,7 @@ app.use('/api/research/portfolio-hedging',createPortfolioHedgingRouter({
  preview:calculatePortfolioHedge,
  store:portfolioHedgeStore,
 }));
+app.use('/api/research/portfolio-optimizer',createPortfolioOptimizerRouter({adminOnly,preview:createPortfolioOptimizerService(portfolioImportLedgerStore,portfolioBalances,dataLakeCatalog)}));
 app.use('/api/chart/bookmarks',createChartBookmarkRouter({list:market=>decisionIntelligenceStore.listWorkspaces(market as MarketId|undefined),get:id=>decisionIntelligenceStore.getWorkspace(id),save:row=>stateStore.transaction(()=>{if(decisionIntelligenceStore.listWorkspaces().length>=200)throw Error('工作区容量已达上限，未删除旧记录');return decisionIntelligenceStore.saveWorkspace(row);}),base:()=>process.env.PUBLIC_WEB_BASE_URL||telegramPublicBaseUrl()}));
 const researchBasisStore=new ResearchBasisStore(stateStore,scope=>{
   const market=scope.market as MarketId,ref=dataLakeCatalog.resolveInstrument(market,scope.instrument);
