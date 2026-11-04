@@ -85,6 +85,8 @@ import { SimulationAccountStore } from '../features/simulation-account-store';
 import { createSimulationAccountRouter } from './simulation-account-routes';
 import { SimulationReplayJournal } from '../features/simulation-replay-journal';
 import { createSimulationReplayRouter } from './simulation-replay-routes';
+import { previewSavedBookDepth } from '../features/simulation-book-depth';
+import { createSimulationBookDepthRouter } from './simulation-book-depth-routes';
 import { reconcileCashflowEvidence } from '../features/portfolio-cashflow-reconciliation';
 import { createPortfolioCashflowRouter } from './portfolio-cashflow-routes';
 import { CompanyMacroResearchStore } from '../features/company-macro-research';
@@ -642,6 +644,7 @@ const simulationAccounts=new SimulationAccountStore(stateStore);
 app.use('/api/research/simulation-accounts',createSimulationAccountRouter({adminOnly,csrfValid:verifyCsrfRequest,store:simulationAccounts}));
 const simulationReplayJournal=new SimulationReplayJournal(stateStore,{account:id=>simulationAccounts.get(id),calculate:input=>previewSimulationExecution(input,{catalog:dataLakeCatalog}),verifySnapshot:(snapshot,currency,market,instrument)=>dataLakeCatalog.fingerprintReplaySnapshot(snapshot,currency,market,instrument)});
 app.use('/api/research/simulation-replays',createSimulationReplayRouter({adminOnly,csrfValid:verifyCsrfRequest,journal:simulationReplayJournal}));
+app.use('/api/research/simulation-book-depth',createSimulationBookDepthRouter({adminOnly,csrfValid:verifyCsrfRequest,preview:input=>previewSavedBookDepth(input,{load:id=>decisionIntelligenceStore.getEvidence(id),resolve:(market,instrument)=>dataLakeCatalog.resolveInstrument(market,instrument)})}));
 const calculatePortfolioHedge=(body:any)=>previewPortfolioHedging(portfolioImportLedgerStore,portfolioBalances,body,{
  loadOptionSnapshot:savedStressSources.loadOptionSnapshot,
  isRegisteredOptionIdentity:savedStressSources.isRegisteredIdentity,

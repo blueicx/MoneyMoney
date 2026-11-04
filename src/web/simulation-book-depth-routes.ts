@@ -1,0 +1,5 @@
+import express from 'express';
+import type {previewSavedBookDepth} from '../features/simulation-book-depth';
+export function createSimulationBookDepthRouter(deps:{adminOnly:(req:express.Request,res:express.Response)=>boolean;csrfValid:(req:express.Request)=>boolean;preview:(input:Parameters<typeof previewSavedBookDepth>[0])=>ReturnType<typeof previewSavedBookDepth>}){
+ const router=express.Router();router.post('/preview',(req,res)=>{if(!deps.adminOnly(req,res))return;res.setHeader('Cache-Control','private, no-store');if(!deps.csrfValid(req))return res.status(403).json({success:false,reason:'CSRF 校验失败'});try{const input=req.body;if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(key=>!['evidenceId','market','instrument','currency','side','quantity','asOf'].includes(key)))throw Error('盘口预览字段无效');const data=deps.preview(input);return res.json({success:true,data,dataStatus:data.coverage==='complete'?'historical':'partial',executionEnabled:false,orderChanges:0});}catch(error){return res.status(400).json({success:false,reason:error instanceof Error?error.message:'盘口证据不可用'});}});return router;
+}
