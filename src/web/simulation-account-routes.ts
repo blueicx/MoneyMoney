@@ -1,0 +1,10 @@
+import express from 'express';
+import type {SimulationAccountStore} from '../features/simulation-account-store';
+export function createSimulationAccountRouter(deps:{adminOnly:(req:express.Request,res:express.Response)=>boolean;csrfValid:(req:express.Request)=>boolean;store:Pick<SimulationAccountStore,'get'|'preview'|'confirm'>}){
+ const router=express.Router();
+ router.use((req,res,next)=>{if(!deps.adminOnly(req,res))return;res.setHeader('Cache-Control','private, no-store');next();});
+ router.get('/:id',(req,res)=>{try{const data=deps.store.get(req.params.id);if(!data)return res.status(404).json({success:false,reason:'模拟账户不存在'});return res.json({success:true,data});}catch(error){return res.status(400).json({success:false,reason:error instanceof Error?error.message:'模拟账户不可用'});}});
+ router.post('/preview',(req,res)=>{if(!deps.csrfValid(req))return res.status(403).json({success:false,reason:'CSRF 校验失败'});try{return res.json({success:true,data:deps.store.preview(req.body)});}catch(error){return res.status(400).json({success:false,reason:error instanceof Error?error.message:'预览不可用'});}});
+ router.post('/confirm',(req,res)=>{if(!deps.csrfValid(req))return res.status(403).json({success:false,reason:'CSRF 校验失败'});try{const body=req.body,version=String(req.get('if-match')||'').replace(/^W\//,'').replace(/^"|"$/g,''),requestId=String(req.get('idempotency-key')||'');if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(k=>!['input','previewHash','confirmationToken','expiresAt','acknowledge'].includes(k))||!/^\d+$/.test(version)||!Number.isSafeInteger(Number(version))||!/^[A-Za-z0-9._:-]{8,128}$/.test(requestId))throw Error('确认需要有效字段、版本与幂等键');const actor=String((req as any).user?.user||(req as any).user?.id||'');const data=deps.store.confirm(body.input,body.previewHash,Number(version),requestId,body.acknowledge===true,body.confirmationToken,body.expiresAt,actor);return res.json({success:true,data});}catch(error){return res.status(400).json({success:false,reason:error instanceof Error?error.message:'确认不可用'});}});
+ return router;
+}

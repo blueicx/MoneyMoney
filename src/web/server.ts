@@ -81,6 +81,8 @@ import { previewPortfolioRiskPath } from '../features/portfolio-risk-path';
 import { createPortfolioRiskPathRouter } from './portfolio-risk-path-routes';
 import { previewSimulationExecution } from '../features/simulation-execution-preview';
 import { createSimulationExecutionRouter } from './simulation-execution-routes';
+import { SimulationAccountStore } from '../features/simulation-account-store';
+import { createSimulationAccountRouter } from './simulation-account-routes';
 import { reconcileCashflowEvidence } from '../features/portfolio-cashflow-reconciliation';
 import { createPortfolioCashflowRouter } from './portfolio-cashflow-routes';
 import { CompanyMacroResearchStore } from '../features/company-macro-research';
@@ -634,6 +636,7 @@ const savedStressScenarios=createStressScenarioStore({...savedStressSources,stat
 app.use('/api/research/stress-scenarios',createStressScenarioRouter({store:savedStressScenarios,...savedStressSources}));
 app.use('/api/research/portfolio-risk-path',createPortfolioRiskPathRouter({adminOnly,csrfValid:verifyCsrfRequest,preview:input=>previewPortfolioRiskPath(input,{...savedStressSources,readRecord:id=>savedStressScenarios.read(id)})}));
 app.use('/api/research/simulation-execution',createSimulationExecutionRouter({adminOnly,csrfValid:verifyCsrfRequest,preview:input=>previewSimulationExecution(input,{catalog:dataLakeCatalog})}));
+app.use('/api/research/simulation-accounts',createSimulationAccountRouter({adminOnly,csrfValid:verifyCsrfRequest,store:new SimulationAccountStore(stateStore)}));
 const calculatePortfolioHedge=(body:any)=>previewPortfolioHedging(portfolioImportLedgerStore,portfolioBalances,body,{
  loadOptionSnapshot:savedStressSources.loadOptionSnapshot,
  isRegisteredOptionIdentity:savedStressSources.isRegisteredIdentity,
