@@ -571,6 +571,28 @@ export class DataLakeCatalog {
   }
 
   /** Confirm that a fixed snapshot tuple and its committed manifest lineage are still present, even if a legacy file hash is absent. */
+  verifyReplaySnapshot(proof:{id:string;contentHash:string;asOf:string;source:string|null;timeframe:string;adjustment:string;serverFetchedAt:string|null},currency:string,market:MarketId,instrument:string):boolean {
+    try {
+      const snapshot=this.getSnapshot(proof.id),identity=this.resolveInstrument(market,instrument);if(!snapshot||!identity||identity.id!==instrument||snapshot.market!==market||snapshot.instrument!==identity.symbol||snapshot.contentHash!==proof.contentHash||snapshot.asOf!==proof.asOf||snapshot.timeframe!==proof.timeframe||snapshot.dataset!=='bars'||!this.verifySavedSnapshotTuple(snapshot).verified)return false;
+      const parts=snapshot.partitionId.split(',').map(id=>this.db.prepare('SELECT p.*,m.source,m.adjustment,m.units_json,f.file_hash AS fileHash FROM dataset_partitions p JOIN dataset_manifests m ON m.id=p.manifest_id LEFT JOIN dataset_partition_files f ON f.partition_id=p.id WHERE p.id=?').get(id) as Record<string,any>|undefined);
+      if(parts.some(part=>!part))return false;const selected=parts as Array<Record<string,any>>;
+      const cutoff=Date.parse(snapshot.asOf);if(!Number.isFinite(cutoff)||selected.some(row=>!Number.isFinite(Date.parse(String(row.published_at)))||Date.parse(String(row.published_at))>cutoff))return false;
+      if(snapshot.id.startsWith('snapshot_observed_'))this.readAvailabilityProof(snapshot,selected);
+      const sources=[...new Set(selected.map(row=>String(row.source||'')).filter(Boolean))],adjustments=[...new Set(selected.map(row=>/^yahoo-finance-history(?::|$)/i.test(String(row.source))&&row.adjustment==='unadjusted'?'unknown':String(row.adjustment)))],units=selected.map(row=>{try{const value=JSON.parse(String(row.units_json||'null'));return typeof value?.price==='string'?value.price:null;}catch{return null;}});
+      if((sources.join(', ')||null)!==proof.source||(adjustments.length===1?adjustments[0]:'mixed')!==proof.adjustment||(selected.map(row=>String(row.fetched_at)).sort().at(-1)||null)!==proof.serverFetchedAt||!units.length||!units.every(unit=>unit===currency))return false;
+      const root=fs.realpathSync(this.lakeRoot)+path.sep;let bytes=0;
+      for(const part of selected){const real=fs.realpathSync(path.resolve(String(part.path))),stat=fs.statSync(real);bytes+=stat.size;if(!real.startsWith(root)||!stat.isFile()||bytes>128*1024*1024||!/^[a-f0-9]{64}$/.test(String(part.fileHash||''))||crypto.createHash('sha256').update(fs.readFileSync(real)).digest('hex')!==part.fileHash)return false;}
+      return true;
+    } catch {return false;}
+  }
+
+  fingerprintReplaySnapshot(proof:{id:string;contentHash:string;asOf:string;source:string|null;timeframe:string;adjustment:string;serverFetchedAt:string|null},currency:string,market:MarketId,instrument:string):string|null {
+    if(!this.verifyReplaySnapshot(proof,currency,market,instrument))return null;
+    const snapshot=this.getSnapshot(proof.id);if(!snapshot)return null;
+    const partitions=snapshot.partitionId.split(',').map(id=>this.db.prepare('SELECT p.*,m.source AS manifest_source,m.field_version AS manifest_field_version,m.timezone AS manifest_timezone,m.adjustment AS manifest_adjustment,m.created_at AS manifest_created_at,m.content_hash AS manifest_content_hash,m.units_json AS manifest_units_json,f.file_hash AS file_hash FROM dataset_partitions p JOIN dataset_manifests m ON m.id=p.manifest_id JOIN dataset_partition_files f ON f.partition_id=p.id WHERE p.id=?').get(id));
+    if(partitions.some(row=>!row))return null;return hash({snapshot,partitions});
+  }
+
   verifySavedSnapshotTuple(snapshot:PointInTimeSnapshot):{snapshot:PointInTimeSnapshot;partitions:Array<{id:string;contentHash:string;fileHash:string|null}>;verified:boolean;reason?:string}{
     const saved=this.getSnapshot(snapshot.id);if(!saved||JSON.stringify(saved)!==JSON.stringify(snapshot))return {snapshot,partitions:[],verified:false,reason:'固定快照元组与目录中的保存记录不一致'};
     const ids=snapshot.partitionId.split(',');if(!ids.length||ids.length>200||ids.some(id=>!id))return {snapshot,partitions:[],verified:false,reason:'固定快照分区引用无效'};
