@@ -161,3 +161,5 @@
 - 草稿变化或工作区切换会使待确认预览失效；隔离浏览器检查覆盖取消确认、创建、读取、访客拒绝，以及现有模拟账本前后一致，工件 `C:\Users\blueice\AppData\Local\Temp\mm-eight-browser-4DETKn`。隔离定向测试还覆盖竞争版本、进程重启后重试、凭据伪造、篡改和审计失败回滚。
 - 构建、定向测试及串行全量回归通过；全量回归 510 文件、2553 项通过，0 失败、0 取消、0 跳过，退出码 0；日志 `E:\MYC\mm-simulation-account-regression.log`，SHA-256 `1E8DC31AB338E48250FF70F5B9ACAA4312EEB87FAFBBC3B4884789E6E34EAF22`。本轮两份工作区数据库 Hash 与起始一致。
 - 此增量只创建账户及保存风险假设；订单的预览确认写入、执行时风险上限校验、追加式撤销和盘口证据模型尚未实现。尚未推送或部署；性能与 24 小时连续运行仍独立未通过。
+
+- 补充账户只读查询入口：管理员可按标识重新读取已保存账户、币种及风险假设，修改草稿或切换工作区会使迟到查询失效。隔离浏览器创建后重新读取通过，工件 `C:\Users\blueice\AppData\Local\Temp\mm-eight-browser-uPefEo`；构建和串行全量回归通过（511 文件、2554 项，退出码 0），日志 `E:\MYC\mm-simulation-account-lookup-regression.log`，SHA-256 `0444AA84E0FCF0E14FFCC4C7BFDA47E14A66FF8D67F973361259455FA0A71CC4`。该查询不写入账户或订单。
