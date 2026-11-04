@@ -271,20 +271,20 @@ html[data-mm-density="wide"] .workspace-main { padding-inline: clamp(18px,2vw,38
   #time-series-conditions { padding: 10px !important; }
   #time-series-conditions :is(button,summary) { min-height: 44px; }
 }
-[data-risk-path] { margin: 16px 0; padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-secondary); color: var(--text); }
-[data-risk-path] > summary { cursor: pointer; font-weight: 600; }
-[data-risk-path] > p { margin: 8px 0 12px; color: var(--text-secondary); font-size: 12px; line-height: 1.55; }
-[data-risk-path] form { display: flex; flex-wrap: wrap; gap: 8px; }
-[data-risk-path] .stress-grid, [data-risk-path] [data-path-stages] { width: 100%; min-width: 0; }
-[data-risk-path] .stress-grid, [data-risk-path] fieldset { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr)); gap: 10px; }
-[data-risk-path] [data-path-stages] { display: grid; gap: 10px; }
-[data-risk-path] fieldset { min-width: 0; margin: 0; padding: 10px; border: 1px solid var(--border); border-radius: 8px; }
-[data-risk-path] legend { padding: 0 4px; font-size: 12px; font-weight: 600; }
-[data-risk-path] label { display: grid; align-content: start; gap: 5px; min-width: 0; color: var(--text-secondary); font-size: 12px; line-height: 1.4; }
-[data-risk-path] input { box-sizing: border-box; width: 100%; min-width: 0; min-height: 36px; padding: 7px 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-card); color: var(--text); font: inherit; }
-[data-risk-path] button { min-height: 36px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-card); color: var(--text); cursor: pointer; }
-[data-risk-path] button:disabled { opacity: .55; cursor: not-allowed; }
-[data-risk-path] fieldset button { align-self: end; justify-self: start; }
-[data-risk-path] [data-path-output] { overflow-wrap: anywhere; font-size: 12px; line-height: 1.55; }
-[data-risk-path] [data-path-output] section { margin-top: 10px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; }
-[data-risk-path] [data-path-output] :is(h5,p) { margin: 4px 0; }
+:is([data-risk-path],[data-simulation-execution]) { margin: 16px 0; padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-secondary); color: var(--text); }
+:is([data-risk-path],[data-simulation-execution]) > summary { cursor: pointer; font-weight: 600; }
+:is([data-risk-path],[data-simulation-execution]) > p { margin: 8px 0 12px; color: var(--text-secondary); font-size: 12px; line-height: 1.55; }
+:is([data-risk-path],[data-simulation-execution]) form { display: flex; flex-wrap: wrap; gap: 8px; }
+:is([data-risk-path],[data-simulation-execution]) .stress-grid, :is([data-risk-path],[data-simulation-execution]) [data-path-stages] { width: 100%; min-width: 0; }
+:is([data-risk-path],[data-simulation-execution]) .stress-grid, :is([data-risk-path],[data-simulation-execution]) fieldset { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr)); gap: 10px; }
+:is([data-risk-path],[data-simulation-execution]) [data-path-stages] { display: grid; gap: 10px; }
+:is([data-risk-path],[data-simulation-execution]) fieldset { min-width: 0; margin: 0; padding: 10px; border: 1px solid var(--border); border-radius: 8px; }
+:is([data-risk-path],[data-simulation-execution]) legend { padding: 0 4px; font-size: 12px; font-weight: 600; }
+:is([data-risk-path],[data-simulation-execution]) label { display: grid; align-content: start; gap: 5px; min-width: 0; color: var(--text-secondary); font-size: 12px; line-height: 1.4; }
+:is([data-risk-path],[data-simulation-execution]) :is(input,select) { box-sizing: border-box; width: 100%; min-width: 0; min-height: 36px; padding: 7px 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-card); color: var(--text); font: inherit; }
+:is([data-risk-path],[data-simulation-execution]) button { min-height: 36px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-card); color: var(--text); cursor: pointer; }
+:is([data-risk-path],[data-simulation-execution]) button:disabled { opacity: .55; cursor: not-allowed; }
+:is([data-risk-path],[data-simulation-execution]) fieldset button { align-self: end; justify-self: start; }
+:is([data-risk-path],[data-simulation-execution]) :is([data-path-output],[data-execution-output]) { overflow-wrap: anywhere; font-size: 12px; line-height: 1.55; }
+:is([data-risk-path],[data-simulation-execution]) [data-path-output] section { margin-top: 10px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; }
+:is([data-risk-path],[data-simulation-execution]) [data-path-output] :is(h5,p) { margin: 4px 0; }

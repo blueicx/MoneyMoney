@@ -6,7 +6,11 @@ const {researchRepository}=require('../../dist/features/research-repository');
 const {stateStore}=require('../../dist/storage/sqlite-state');
 (async()=>{
  c.registerInstrument({type:'stock',venue:'us',symbol:'AAPL',title:'ISOLATED FIXTURE',aliases:[]});
+ c.registerInstrument({type:'stock',venue:'us',symbol:'MSFT',title:'ISOLATED EXECUTION FIXTURE',aliases:[]});
  c.registerProviderContract({id:'seven-fixture',provider:'seven-fixture',market:'stocks',datasets:['bars'],timezone:'UTC',units:{price:'USD',volume:'shares'},revisionPolicy:'point-in-time'});
+ const execPartition=await c.stageBars({market:'stocks',dataset:'bars',instrument:'MSFT',timeframe:'1m',source:'seven-fixture',adjustment:'unadjusted',publishedAt:'2026-10-20T00:01:00.000Z',units:{price:'USD',volume:'shares'},rows:[{timestamp:'2026-10-20T00:00:00.000Z',open:100,high:102,low:99,close:100,volume:10}]});
+ const fixtureDb=new (require('better-sqlite3'))(path.join(process.env.MONEYMONEY_DATA_DIR,'moneymoney.sqlite'));try{fixtureDb.prepare('UPDATE dataset_partitions SET fetched_at=? WHERE id=?').run('2026-10-20T00:01:00.000Z',execPartition.id);}finally{fixtureDb.close();}
+ const executionSnapshot=(await c.queryBarsAsOf({market:'stocks',instrument:'MSFT',timeframe:'1m',asOf:'2026-10-20T00:02:00.000Z'})).snapshot;
  c.saveCorporateAction({id:'isolated-action',market:'stocks',instrument:'AAPL',kind:'split',effectiveAt:'2026-10-21T00:00:00Z',factor:2,source:'isolated-fixture'});
  const references=[];
  for(let i=0;i<2;i++){
@@ -31,6 +35,6 @@ const {stateStore}=require('../../dist/storage/sqlite-state');
  const baseInput={context:{market:'stocks',instrument:'stock:us:AAPL',timeframe:'1d',dataSnapshotHash:project.links[0].hash},prices:[100,110],signals:[]},experiment={id:'fixture_saved_experiment',market:'stocks',instrument:'stock:us:AAPL',timeframe:'1d',createdAt:new Date().toISOString(),parameters:{feeRate:.005},dataSnapshotHash:project.links[0].hash};
  const savedExperiment={input:baseInput,experiment,backtest:{metrics:{tradesCount:2}},inputHash:require('node:crypto').createHash('sha256').update(JSON.stringify(baseInput)).digest('hex')};
  researchRepository.saveExperimentOnce(experiment.id,savedExperiment);
- fs.writeFileSync(path.join(process.env.MONEYMONEY_DATA_DIR,'fixture.json'),JSON.stringify({references,optionSnapshotId:chain.id,fetchedAt,forecastId:forecast.id,projectId:project.id,projectVersion:project.version,linkId:project.links[0].linkId,experimentId:experiment.id}));
+ fs.writeFileSync(path.join(process.env.MONEYMONEY_DATA_DIR,'fixture.json'),JSON.stringify({references,executionSnapshotId:executionSnapshot.id,optionSnapshotId:chain.id,fetchedAt,forecastId:forecast.id,projectId:project.id,projectVersion:project.version,linkId:project.links[0].linkId,experimentId:experiment.id}));
  c.close();stateStore.close();
 })().catch(e=>{console.error(e);process.exitCode=1;});
