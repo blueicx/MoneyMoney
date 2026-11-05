@@ -83,6 +83,7 @@ import { previewSimulationExecution } from '../features/simulation-execution-pre
 import { createSimulationExecutionRouter } from './simulation-execution-routes';
 import { SimulationAccountStore } from '../features/simulation-account-store';
 import { previewSimulationRebalance } from '../features/simulation-rebalance';
+import { SimulationRebalanceBatchStore } from '../features/simulation-rebalance-batch';
 import { createSimulationRebalanceRouter } from './simulation-rebalance-routes';
 import { createSimulationAccountRouter } from './simulation-account-routes';
 import { SimulationReplayJournal } from '../features/simulation-replay-journal';
@@ -656,7 +657,8 @@ const previewSimulationBook=(input:Parameters<typeof previewSavedBookDepth>[0])=
 app.use('/api/research/simulation-book-depth',createSimulationBookDepthRouter({adminOnly,csrfValid:verifyCsrfRequest,preview:previewSimulationBook}));
 simulationReservations=new SimulationReservationStore(stateStore,{account:id=>simulationAccounts.get(id),journal:id=>simulationReplayJournal.get(id),book:previewSimulationBook,settle:payload=>simulationReplayJournal.settleReservationFill(payload)});
 app.use('/api/research/simulation-reservations',createSimulationReservationRouter({adminOnly,csrfValid:verifyCsrfRequest,store:simulationReservations}));
-app.use('/api/research/simulation-rebalance',createSimulationRebalanceRouter({adminOnly,csrfValid:verifyCsrfRequest,preview:input=>stateStore.transaction(()=>previewSimulationRebalance(input,{account:simulationAccounts.get(input?.accountId),journal:simulationReplayJournal.get(input?.accountId),reservation:simulationReservations.get(input?.accountId),reservationState:simulationReservations.reservationState(input?.accountId),book:previewSimulationBook}))}));
+const simulationRebalanceBatch=new SimulationRebalanceBatchStore(stateStore,{account:id=>simulationAccounts.get(id),journal:id=>simulationReplayJournal.get(id),reservationState:id=>simulationReservations.reservationState(id),reservations:simulationReservations,book:previewSimulationBook});
+app.use('/api/research/simulation-rebalance',createSimulationRebalanceRouter({adminOnly,csrfValid:verifyCsrfRequest,batch:simulationRebalanceBatch,preview:input=>stateStore.transaction(()=>previewSimulationRebalance(input,{account:simulationAccounts.get(input?.accountId),journal:simulationReplayJournal.get(input?.accountId),reservation:simulationReservations.get(input?.accountId),reservationState:simulationReservations.reservationState(input?.accountId),book:previewSimulationBook}))}));
 const buildSimulationJournalReview=(id:string)=>stateStore.transaction(()=>{const profile=simulationAccounts.get(id),account=simulationReplayJournal.get(id);if(profile.contentHash!==account.accountHash||profile.account.accountId!==id)throw Error('模拟账户证据不可核验');return reviewSimulationJournal({account,history:simulationReplayJournal.history(id),reservations:simulationReservations.history(id),currency:profile.account.currency,evidenceStatuses:simulationReplayJournal.evidenceStatuses(id)});});
 app.use('/api/research/simulation-journal-review',createSimulationJournalReviewRouter({adminOnly,review:buildSimulationJournalReview,attribution:id=>calculateSimulationLotAttribution(buildSimulationJournalReview(id),{method:'fifo'})}));
 const calculatePortfolioHedge=(body:any)=>previewPortfolioHedging(portfolioImportLedgerStore,portfolioBalances,body,{
