@@ -229,3 +229,8 @@
 
 - 独立模拟账户再平衡预览新增漂移阈值和最小调整额；低于阈值的标的保留原持仓并显示原因。漂移按定点交叉乘法比较，避免浮点误差；未提供参数的历史请求按零处理。调整仍为只读假设，批量确认写入尚未实现。
 - 构建、定向测试和隔离真实应用浏览器流程通过，工件 `C:\Users\blueice\AppData\Local\Temp\mm-eight-browser-kNSduA`。串行全量回归 535 文件、2652 项通过，0 失败、0 取消、0 跳过，退出码 0；日志 `E:\MYC\mm-simulation-rebalance-threshold-regression.log`，SHA-256 `52889A7CECDADE11389DC170E5B2054B92C12340278B9660A49A6B202C8ADBF9`。两份工作区数据库 Hash 与此前核验一致。
+
+## 模拟再平衡当前现金覆盖（2026-11-05）
+
+- 再平衡预览区分理论卖出后现金与买入按已知盘口最差档位及假设费用所需的当前现金；不将预计卖出所得当作可冻结余额。买盘深度不足时，全部买入所需现金及其覆盖状态均为未知，不外推缺失档位。该提示不是批量确认或成交。
+- 构建、定向测试和隔离浏览器流程通过，工件 `C:\Users\blueice\AppData\Local\Temp\mm-eight-browser-MRGEN0`。串行全量回归 535 文件、2653 项通过，0 失败、0 取消、0 跳过，退出码 0；日志 `E:\MYC\mm-simulation-rebalance-cash-regression.log`，SHA-256 `C8066C4E63D5B81493514C965194D5A544246D343E24E6C730D93BAA4C61591C`。两份工作区数据库 Hash 与此前核验一致。
