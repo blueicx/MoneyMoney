@@ -78,13 +78,16 @@ export function buildSettlementTimeline(evidence:SettlementEvidence,history:Sett
   const firstAnnouncement=announced?[...history,evidence].filter(row=>row.market==='prediction'&&row.instrument===evidence.instrument&&row.platform===evidence.platform&&row.marketId===evidence.marketId&&row.announcedResult===evidence.announcedResult&&Number.isFinite(Date.parse(row.capturedAt))&&Date.parse(row.capturedAt)<=cutoff).sort((a,b)=>Date.parse(a.capturedAt)-Date.parse(b.capturedAt))[0]:null;
   const observedAt=firstAnnouncement?time(firstAnnouncement.capturedAt):null;
   const elapsedTime=(value:string|null)=>{const at=time(value);return at&&Date.parse(at)<=cutoff?at:null;};
-  const disputeStatus=evidence.disputeStatus||'unknown';
+  // Older snapshots could label a missing was_disputed field as false. Preserve
+  // their original hash, but do not present that unsupported conclusion.
+  const disputeStatus=evidence.platform==='Polymarket'&&evidence.disputeStatus==='not-disputed'&&evidence.resolutionEvidence?.wasDisputed!==false?'unknown':evidence.disputeStatus||'unknown';
+  const disputeAt=elapsedTime(evidence.determinationAt);
   const finalStatus=evidence.status==='settled'&&evidence.result?'settled':evidence.status==='disputed'?'disputed':evidence.status==='open'?'pending':evidence.status==='unavailable'||evidence.status==='unsupported'?'unavailable':'unknown';
   const finalAt=finalStatus==='settled'?elapsedTime(evidence.settlementAt):null;
   const stages:SettlementTimelineStage[]=[
     {key:'close',label:'市场关闭 / 截止',status:closeAt?'recorded':'unknown',at:closeAt,timeKind:closeAt?'source':'unknown',detail:closeAt?'平台来源记录的截止时间':'平台未提供可核验截止时间',sourceUrl:sourceUrl(evidence.sourceUrl),evidenceHash:evidence.evidenceHash},
     {key:'announcement',label:'平台公布 / 报告',status:announced?'announced':evidence.status==='open'?'pending':'unknown',at:observedAt,timeKind:observedAt?'observed':'unknown',detail:announced?`平台报告 ${evidence.announcedResult}；时间为已保存同一结果的最早观察，不代表来源发布时间或从未修订`:'未取得平台明确 YES/NO 公布结果',sourceUrl:sourceUrl(firstAnnouncement?.sourceUrl||evidence.sourceUrl),evidenceHash:firstAnnouncement?.evidenceHash||evidence.evidenceHash},
-    {key:'dispute',label:'争议 / 裁定',status:disputeStatus==='disputed'?'disputed':disputeStatus==='arbitrated'?'arbitrated':disputeStatus==='not-disputed'?'not-disputed':'unknown',at:time(evidence.determinationAt),timeKind:evidence.determinationAt?'source':'unknown',detail:disputeStatus==='disputed'?'官方证据显示争议未结束':disputeStatus==='arbitrated'?'官方证据标记已仲裁':disputeStatus==='not-disputed'?'官方记录未标记争议':'来源未提供明确争议/裁定状态',sourceUrl:sourceUrl(evidence.determinationSourceUrl),evidenceHash:evidence.evidenceHash},
+    {key:'dispute',label:'争议 / 裁定',status:disputeStatus==='disputed'?'disputed':disputeStatus==='arbitrated'?'arbitrated':disputeStatus==='not-disputed'?'not-disputed':'unknown',at:disputeAt,timeKind:disputeAt?'source':'unknown',detail:disputeStatus==='disputed'?'官方证据显示争议未结束':disputeStatus==='arbitrated'?'官方证据标记已仲裁':disputeStatus==='not-disputed'?'官方记录明确标记未争议':'来源未提供明确争议/裁定状态',sourceUrl:sourceUrl(evidence.determinationSourceUrl),evidenceHash:evidence.evidenceHash},
     {key:'final',label:'最终结算',status:finalStatus,at:finalAt,timeKind:finalAt?'source':'unknown',detail:finalStatus==='settled'?`来源核验最终结果 ${evidence.result}`:finalStatus==='disputed'?'结果仍处于争议，不能视为最终结算':finalStatus==='pending'?'市场仍开放，尚无最终结算':finalStatus==='unavailable'?'结算来源不可用或平台不支持':evidence.status==='closed'?'市场已关闭，但最终结果未核验':'最终结果或结算时间未知',sourceUrl:sourceUrl(evidence.determinationSourceUrl)||sourceUrl(evidence.resolutionSourceUrl)||sourceUrl(evidence.sourceUrl),evidenceHash:evidence.evidenceHash},
     {key:'capital-release',label:'账户资金释放 / 到账',status:'unknown',at:null,timeKind:'unknown',detail:'当前仅有市场级结算证据，没有明确账户与到账凭证。预言机交易、最终结果及模拟卖出均不证明账户资金可提现；不计算资金占用收益。',sourceUrl:null,evidenceHash:evidence.evidenceHash},
   ];
@@ -213,6 +216,7 @@ export function normalizeSettlementEvidence(input: {
   const platformStatus = rawStatus || resolutionStatus;
   const wasDisputed = row?.was_disputed === true || ['disputed', 'challenged'].includes(resolutionStatus || '');
   const wasArbitrated = row?.was_arbitrated === true;
+  const disputeStatus = wasDisputed ? wasArbitrated ? 'arbitrated' : 'disputed' : row?.was_disputed === false ? 'not-disputed' : 'unknown';
   const activeDispute = wasDisputed && !wasArbitrated;
   const payoutResult = input.platform === 'Polymarket' && row && ['resolved', 'settled'].includes(resolutionStatus || '')
     ? polymarketPayoutResult(payload.outcomes, row.payouts)
@@ -258,7 +262,7 @@ export function normalizeSettlementEvidence(input: {
     status,
     platformStatus,
     announcedResult: explicitResult,
-    disputeStatus: wasDisputed ? wasArbitrated ? 'arbitrated' : 'disputed' : row ? 'not-disputed' : 'unknown',
+    disputeStatus,
     result: status === 'settled' ? result : null,
     rulesText,
     resolutionSourceUrl,
@@ -278,7 +282,7 @@ export function normalizeSettlementEvidence(input: {
     status,
     platformStatus,
     announcedResult: explicitResult,
-    disputeStatus: wasDisputed ? wasArbitrated ? 'arbitrated' : 'disputed' : row ? 'not-disputed' : 'unknown',
+    disputeStatus,
     result: status === 'settled' ? result : null,
     rulesText,
     rulesHash: rulesText ? sha256(rulesText) : null,
