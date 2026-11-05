@@ -224,3 +224,8 @@
 - 预览只读，不采集、不调用模型或写入模拟账本；盘口来源与时间是保存记录中的声明，不证明实际成交。当前尚未提供漂移阈值、最小调整额与批量确认写入，不能把本预览当作已执行调仓。界面切换账户或刷新账户时清除旧结果。
 - 构建、定向隔离测试和真实应用浏览器验收通过；后者覆盖保存盘口、390px 触屏、访客拒绝及账本和冻结不变，工件 `C:\Users\blueice\AppData\Local\Temp\mm-eight-browser-XkMmGE`。最终串行回归 535 文件、2651 项通过，0 失败、0 取消、0 跳过，退出码 0；日志 `E:\MYC\mm-simulation-rebalance-final-regression.log`，SHA-256 `09F215A0791AC0E9E2EFC012D216F531EB3E14F18DB05F7A9DE6F383F6E78B18`。此前 `mm-simulation-rebalance-regression.log` 因补充逐档费用边界主动中止，不计通过。两份工作区数据库 Hash 与此前核验一致。
 - 本切片尚未推送或部署；20% 冷启动目标和 24 小时连续运行仍独立未通过。
+
+## 模拟再平衡阈值（2026-11-05）
+
+- 独立模拟账户再平衡预览新增漂移阈值和最小调整额；低于阈值的标的保留原持仓并显示原因。漂移按定点交叉乘法比较，避免浮点误差；未提供参数的历史请求按零处理。调整仍为只读假设，批量确认写入尚未实现。
+- 构建、定向测试和隔离真实应用浏览器流程通过，工件 `C:\Users\blueice\AppData\Local\Temp\mm-eight-browser-kNSduA`。串行全量回归 535 文件、2652 项通过，0 失败、0 取消、0 跳过，退出码 0；日志 `E:\MYC\mm-simulation-rebalance-threshold-regression.log`，SHA-256 `52889A7CECDADE11389DC170E5B2054B92C12340278B9660A49A6B202C8ADBF9`。两份工作区数据库 Hash 与此前核验一致。

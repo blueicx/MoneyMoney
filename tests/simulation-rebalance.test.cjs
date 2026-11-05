@@ -31,3 +31,5 @@ test('fee reserve rounds upward for each consumed level',()=>{
 });
 
 test('unchanged holdings above the position limit do not pass risk',()=>{const d=fixture();d.account.account.maxPositionAmount='400';const result=previewSimulationRebalance(input,d);assert.equal(result.positions[0].side,'hold');assert.equal(result.riskPassed,false);assert.equal(result.feasible,false);});
+
+test('drift and minimum adjustment suppress orders without changing current holdings',()=>{const d=fixture(),drift=previewSimulationRebalance({...input,driftBps:100,targets:[{...input.targets[0],targetBps:4950}]},d);assert.equal(drift.positions[0].side,'hold');assert.match(drift.positions[0].skipReason,/漂移/);assert.equal(drift.cashProjected,'500');const minimum=previewSimulationRebalance({...input,minAdjustmentAmount:'101',targets:[{...input.targets[0],targetBps:4000}]},d);assert.equal(minimum.positions[0].side,'hold');assert.match(minimum.positions[0].skipReason,/最小/);assert.equal(minimum.cashProjected,'500');assert.throws(()=>previewSimulationRebalance({...input,driftBps:-1},d));assert.throws(()=>previewSimulationRebalance({...input,minAdjustmentAmount:'0.000000001'},d));});
