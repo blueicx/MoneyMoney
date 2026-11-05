@@ -339,6 +339,8 @@ import { createDataEnvelope } from '../features/data-status';
 import { dataLakeCatalog } from '../storage/data-lake';
 import { dataLakeWorker } from '../storage/data-lake-worker';
 import { EventStudyRepository, buildEventStudyCohort, classifyEventCategory, runEventStudy } from '../features/event-study';
+import { EventHypothesisStore } from '../features/event-hypothesis-store';
+import { createEventHypothesisRouter } from './event-hypothesis-routes';
 import { PredictionSettlementRepository, buildPolymarketResolutionEndpoint, buildSettlementEndpoint, buildSettlementTimeline, normalizeSettlementEvidence, settlementPayloadMatches } from '../features/prediction-settlement';
 import { formatTelegramActionItem, fitTelegramActionQueue } from '../features/telegram-action-queue';
 import { analyzePaperDrift, analyzePaperDriftByStrategy, collectPaperDriftSamples, summarizePaperDriftCoverage, samePaperInstrument, StrategyDriftGate } from '../features/paper-drift';
@@ -552,6 +554,8 @@ const researchProjects=new ResearchProjectStore(stateStore,createProjectReferenc
 const projectReviewWorker=new ResearchProjectReviewWorker(stateStore,researchProjects,Date.now,error=>logger.warn('local project reference review failed',{reason:error instanceof Error?error.message:'本地复查失败'}));
 const telegramProjectSubscriptions=new TelegramProjectSubscriptions(stateStore,researchProjects,researchRepository,{isOwner:chat=>telegramAdminChatIds().has(chat),suppressed:chat=>!telegramInteractionBot||telegramAlertSuppressed(chat,'normal'),link:market=>buildTelegramDeepLink(process.env.PUBLIC_WEB_BASE_URL||telegramPublicBaseUrl(),{market,instrument:'',workspace:'research-lab'})});
 app.use('/api/research/projects',createResearchProjectRouter(researchProjects,()=>projectReviewWorker.status()));
+const eventHypotheses=new EventHypothesisStore(stateStore,{project:id=>researchProjects.read(id),evidence:id=>decisionIntelligenceStore.getEvidence(id)});
+app.use('/api/research/event-hypotheses',createEventHypothesisRouter({adminOnly,csrfValid:verifyCsrfRequest,store:eventHypotheses}));
 app.use('/api/research/time-series-conditions',createTimeSeriesConditionRouter(timeSeriesConditionStore,{
   projects:researchProjects,
   evidence:id=>decisionIntelligenceStore.getEvidence(id),
