@@ -645,11 +645,11 @@ app.use('/api/research/simulation-execution',createSimulationExecutionRouter({ad
 const simulationAccounts=new SimulationAccountStore(stateStore);
 app.use('/api/research/simulation-accounts',createSimulationAccountRouter({adminOnly,csrfValid:verifyCsrfRequest,store:simulationAccounts}));
 let simulationReservations:SimulationReservationStore;
-const simulationReplayJournal=new SimulationReplayJournal(stateStore,{account:id=>simulationAccounts.get(id),calculate:input=>previewSimulationExecution(input,{catalog:dataLakeCatalog}),verifySnapshot:(snapshot,currency,market,instrument)=>dataLakeCatalog.fingerprintReplaySnapshot(snapshot,currency,market,instrument),reservationState:id=>simulationReservations.reservationState(id)});
+const simulationReplayJournal=new SimulationReplayJournal(stateStore,{account:id=>simulationAccounts.get(id),calculate:input=>previewSimulationExecution(input,{catalog:dataLakeCatalog}),verifySnapshot:(snapshot,currency,market,instrument)=>dataLakeCatalog.fingerprintReplaySnapshot(snapshot,currency,market,instrument),verifyBook:input=>previewSimulationBook(input).contentHash,reservationState:id=>simulationReservations.reservationState(id)});
 app.use('/api/research/simulation-replays',createSimulationReplayRouter({adminOnly,csrfValid:verifyCsrfRequest,journal:simulationReplayJournal}));
 const previewSimulationBook=(input:Parameters<typeof previewSavedBookDepth>[0])=>previewSavedBookDepth(input,{load:id=>decisionIntelligenceStore.getEvidence(id),resolve:(market,instrument)=>dataLakeCatalog.resolveInstrument(market,instrument)});
 app.use('/api/research/simulation-book-depth',createSimulationBookDepthRouter({adminOnly,csrfValid:verifyCsrfRequest,preview:previewSimulationBook}));
-simulationReservations=new SimulationReservationStore(stateStore,{account:id=>simulationAccounts.get(id),journal:id=>simulationReplayJournal.get(id),book:previewSimulationBook});
+simulationReservations=new SimulationReservationStore(stateStore,{account:id=>simulationAccounts.get(id),journal:id=>simulationReplayJournal.get(id),book:previewSimulationBook,settle:payload=>simulationReplayJournal.settleReservationFill(payload)});
 app.use('/api/research/simulation-reservations',createSimulationReservationRouter({adminOnly,csrfValid:verifyCsrfRequest,store:simulationReservations}));
 const calculatePortfolioHedge=(body:any)=>previewPortfolioHedging(portfolioImportLedgerStore,portfolioBalances,body,{
  loadOptionSnapshot:savedStressSources.loadOptionSnapshot,
