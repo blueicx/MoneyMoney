@@ -878,6 +878,8 @@ async function main() {
     assert.match(eventStudyText, /事件后 · 20 根/);
     assert.match(eventStudyText, /量能变化 50\.00%/);
     assert.match(eventStudyText, /95% Bootstrap 区间/);
+    await page.evaluate(() => renderEventStudyResult({market:'stocks',instrument:'SNDK',eventAt:'2026-09-01T00:00:00.000Z',eventBar:{close:100},window:[{},{}],postEventSampleSize:0,rawReturnPct:null,postEventReturnPct:null,recoveryBars:null,warnings:['事件后窗口没有样本'],disclaimer:'历史统计'},null));
+    const emptyEventText=await page.locator('#event-study-result').textContent();assert.match(emptyEventText,/后窗口\s*0\s*根/);assert.match(emptyEventText,/恢复\s*未知/);assert.doesNotMatch(emptyEventText,/恢复\s*未恢复/);
     await page.evaluate(() => selectStockFromInstrumentLibrary('SNDK', 'Fixture Semiconductor', 'SNDK'));
     try {
       await page.locator('#workspace-sidebar-content [data-workspace-id="guru-holdings"]').waitFor({ state: 'visible', timeout: 5_000 });

@@ -86,6 +86,12 @@ export function classifyEventCategory(title: string): EventCategory {
 
 function mean(values: number[]): number { return values.reduce((sum, value) => sum + value, 0) / values.length; }
 
+function windowSize(value: number | undefined, fallback: number, minimum: number): number {
+  const count = value ?? fallback;
+  if (!Number.isFinite(count)) throw new Error('event window length must be finite');
+  return Math.max(minimum, Math.min(500, Math.floor(count)));
+}
+
 function confidenceInterval(values: number[], seedText: string): [number, number] | null {
   if (values.length < 5) return null;
   let seed = [...seedText].reduce((value, char) => Math.imul(value ^ char.charCodeAt(0), 16777619) >>> 0, 2166136261);
@@ -109,7 +115,7 @@ export function buildEventStudyCohort(input: {
   const targetTime = Date.parse(input.eventAt);
   if (!Number.isFinite(targetTime)) throw new Error('eventAt must be a valid timestamp');
   const category = classifyEventCategory(input.title);
-  const afterBars = Math.max(1, Math.min(500, Math.floor(input.afterBars ?? 20)));
+  const afterBars = windowSize(input.afterBars, 20, 1);
   const eventIds: string[] = [];
   const returns: number[] = [];
   const benchmarkReturns: number[] = [];
@@ -211,8 +217,8 @@ export function runEventStudy(input: EventStudyInput): EventStudyResult {
   if (input.benchmarkBars) assertBars(input.benchmarkBars, 'benchmark bars');
   const eventIndex = input.bars.findIndex(bar => Date.parse(bar.timestamp) >= eventAtMs);
   if (eventIndex < 0) throw new Error('eventAt is after the available historical bars');
-  const beforeBars = Math.max(0, Math.min(500, Math.floor(input.beforeBars ?? 20)));
-  const afterBars = Math.max(1, Math.min(500, Math.floor(input.afterBars ?? 20)));
+  const beforeBars = windowSize(input.beforeBars, 20, 0);
+  const afterBars = windowSize(input.afterBars, 20, 1);
   const start = Math.max(0, eventIndex - beforeBars);
   const end = Math.min(input.bars.length - 1, eventIndex + afterBars);
   const window = input.bars.slice(start, end + 1);
@@ -220,8 +226,8 @@ export function runEventStudy(input: EventStudyInput): EventStudyResult {
   const preEventBars = input.bars.slice(start, eventIndex);
   const outcomeBars = input.bars.slice(eventIndex + 1, end + 1);
   const base = eventBar.close;
-  const finalBar = outcomeBars[outcomeBars.length - 1] || eventBar;
-  const rawReturnPct = returnPct(base, finalBar.close);
+  const finalBar = outcomeBars[outcomeBars.length - 1] || null;
+  const rawReturnPct = finalBar ? returnPct(base, finalBar.close) : null;
   const preEventReturnPct = preEventBars.length >= 2 ? returnPct(preEventBars[0].close, preEventBars[preEventBars.length - 1].close) : null;
   const postEventReturnPct = rawReturnPct;
   const averageVolume = (rows: EventStudyBar[]) => {
@@ -241,7 +247,7 @@ export function runEventStudy(input: EventStudyInput): EventStudyResult {
     if (drawdownSeen && recoveryBars === null && bar.close >= base) recoveryBars = index + 1;
   });
   const benchmarkEvent = matchingBar(input.benchmarkBars, eventBar.timestamp);
-  const benchmarkFinal = matchingBar(input.benchmarkBars, finalBar.timestamp);
+  const benchmarkFinal = finalBar ? matchingBar(input.benchmarkBars, finalBar.timestamp) : null;
   const benchmarkReturn = benchmarkEvent && benchmarkFinal ? returnPct(benchmarkEvent.close, benchmarkFinal.close) : null;
   const benchmarkAdjustedReturnPct = rawReturnPct !== null && benchmarkReturn !== null ? round(rawReturnPct - benchmarkReturn) : null;
   const benchmarkPreStart = preEventBars.length >= 2 ? matchingBar(input.benchmarkBars, preEventBars[0].timestamp) : null;
@@ -281,6 +287,21 @@ export function runEventStudy(input: EventStudyInput): EventStudyResult {
     warnings,
     disclaimer: '这是历史事件窗口统计，不是价格预测，也不构成交易指令。',
     createdAt: new Date().toISOString(),
+  };
+}
+
+function normalizeStoredEventOutcome(record: EventStudyRecord): EventStudyRecord {
+  if (record.postEventSampleSize !== 0) return record;
+  return {
+    ...record,
+    rawReturnPct: null,
+    postEventReturnPct: null,
+    benchmarkAdjustedReturnPct: null,
+    benchmarkAdjustedPostEventReturnPct: null,
+    mfePct: null,
+    maePct: null,
+    recoveryBars: null,
+    warnings: [...(Array.isArray(record.warnings) ? record.warnings : []), '事件后窗口没有样本，历史收益和恢复状态不可比较。'],
   };
 }
 
@@ -328,9 +349,9 @@ export class EventStudyRepository {
     return record;
   }
 
-  get(id: string): EventStudyRecord | null { return (this.store.get<EventStudyRecord[]>(this.key) || []).find(item => item.id === id) || null; }
+  get(id: string): EventStudyRecord | null { const row = (this.store.get<EventStudyRecord[]>(this.key) || []).find(item => item.id === id); return row ? normalizeStoredEventOutcome(row) : null; }
 
   list(market?: MarketId, instrument?: string): EventStudyRecord[] {
-    return (this.store.get<EventStudyRecord[]>(this.key) || []).filter(item => (!market || item.market === market) && (!instrument || item.instrument === instrument));
+    return (this.store.get<EventStudyRecord[]>(this.key) || []).filter(item => (!market || item.market === market) && (!instrument || item.instrument === instrument)).map(normalizeStoredEventOutcome);
   }
 }
