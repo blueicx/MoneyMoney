@@ -15,3 +15,16 @@ test('separate database connections reject competing reservation previews',()=>f
 test('tampered reservation records fail closed',()=>fixture(({store,input,state})=>{save(store,input,store.preview(input));const key='simulation-reservations:v1:demo',doc=state.get(key);doc.events[0].hold.reservedCash='0';state.set(key,doc);assert.throws(()=>store.get('demo'),/不可核验/);}));
 
 test('sell order limit cannot understate notional versus saved best bid',()=>fixture(({store,input})=>{assert.throws(()=>store.preview({...input,side:'sell',quantity:1,limitPrice:1}),/上限/);},{bookPrice:'301'}));
+
+test('previewing a reserved order fill uses a later saved book without changing the ledger',()=>{
+ const {createEvidenceSnapshot}=require('../src/features/decision-intelligence'),{previewSavedBookDepth}=require('../src/features/simulation-book-depth');
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'mm-reservation-fill-')),state=new SQLiteStateStore(path.join(dir,'state.sqlite'),dir),now=()=>Date.parse('2026-01-01T00:10:00Z');
+ try{
+  const accounts=new SimulationAccountStore(state,now),account={accountId:'demo',currency:'USDT',initialCash:'1000',maxOrderAmount:'300',maxPositionAmount:'500'},ap=accounts.preview(account);accounts.confirm(account,ap.contentHash,0,'create-0001',true,ap.confirmationToken,ap.expiresAt,'admin');
+  const evidence=(time)=>createEvidenceSnapshot({market:'crypto',instrument:'crypto:binance:BTCUSDT',workspace:'orderbook',dataStatus:'historical',source:{id:'manual',name:'保存盘口'},observedAt:time,fetchedAt:time,fields:{currency:'USDT',quantityUnit:'base',bids:[[100,1]],asks:[[101,0.4],[102,0.7]]}}),first=evidence('2026-01-01T00:00:30Z'),second=evidence('2026-01-01T00:02:30Z'),records=new Map([[first.id,first],[second.id,second]]),book=input=>previewSavedBookDepth(input,{load:id=>records.get(id)||null,resolve:()=>({id:'crypto:binance:BTCUSDT',symbol:'BTCUSDT'}),now}),journal=()=>({accountId:'demo',accountHash:accounts.get('demo').contentHash,revision:0,cash:'1000',positions:[],lastEvaluateUntil:null}),store=new Store(state,{account:id=>accounts.get(id),journal,book},now);
+  const input={accountId:'demo',evidenceId:first.id,market:'crypto',instrument:'crypto:binance:BTCUSDT',currency:'USDT',side:'buy',quantity:2,limitPrice:102,feeBps:10,asOf:'2026-01-01T00:01:00Z',expiresAt:'2026-01-01T00:05:00Z'},held=save(store,input,store.preview(input)),before=store.get('demo'),draft={accountId:'demo',targetHash:held.contentHash,evidenceId:second.id,asOf:'2026-01-01T00:03:00Z'},preview=store.previewFill(draft);
+  assert.equal(preview.result.filledQuantity,'1.1');assert.equal(preview.result.remainingQuantity,'0.9');assert.equal(preview.revision,1);assert.deepEqual(store.get('demo'),before);assert.equal(store.history('demo').events.length,1);
+  assert.throws(()=>store.previewFill({...draft,evidenceId:first.id,asOf:input.asOf}),/时间|证据/);assert.throws(()=>store.previewFill({...draft,asOf:input.expiresAt}),/时间|到期/);assert.throws(()=>store.previewFill({...draft,filledQuantity:2}),/字段/);
+  records.delete(first.id);assert.throws(()=>store.previewFill(draft),/证据|Hash/);records.set(first.id,first);records.delete(second.id);assert.throws(()=>store.previewFill(draft),/证据|Hash/);assert.deepEqual(store.get('demo'),before);
+ }finally{state.close();fs.rmSync(dir,{recursive:true,force:true});}
+});
