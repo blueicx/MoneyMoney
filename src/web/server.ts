@@ -340,6 +340,8 @@ import { dataLakeCatalog } from '../storage/data-lake';
 import { dataLakeWorker } from '../storage/data-lake-worker';
 import { EventStudyRepository, buildEventStudyCohort, classifyEventCategory, runEventStudy } from '../features/event-study';
 import { EventHypothesisStore } from '../features/event-hypothesis-store';
+import { EventOutcomeStore } from '../features/event-outcome-store';
+import { createEventOutcomeRouter } from './event-outcome-routes';
 import { createEventHypothesisRouter } from './event-hypothesis-routes';
 import { PredictionSettlementRepository, buildPolymarketResolutionEndpoint, buildSettlementEndpoint, buildSettlementTimeline, normalizeSettlementEvidence, settlementPayloadMatches } from '../features/prediction-settlement';
 import { formatTelegramActionItem, fitTelegramActionQueue } from '../features/telegram-action-queue';
@@ -556,6 +558,8 @@ const telegramProjectSubscriptions=new TelegramProjectSubscriptions(stateStore,r
 app.use('/api/research/projects',createResearchProjectRouter(researchProjects,()=>projectReviewWorker.status()));
 const eventHypotheses=new EventHypothesisStore(stateStore,{project:id=>researchProjects.read(id),evidence:id=>decisionIntelligenceStore.getEvidence(id)});
 app.use('/api/research/event-hypotheses',createEventHypothesisRouter({adminOnly,csrfValid:verifyCsrfRequest,store:eventHypotheses}));
+const eventOutcomes=new EventOutcomeStore(stateStore,{project:id=>researchProjects.read(id),hypothesis:(project,id,market)=>eventHypotheses.list(project,market).records.find(row=>row.id===id)||null,study:id=>eventStudyRepository.get(id),evidence:id=>decisionIntelligenceStore.getEvidence(id),resolve:(market,instrument)=>dataLakeCatalog.resolveInstrument(market,instrument)});
+app.use('/api/research/event-outcomes',createEventOutcomeRouter({adminOnly,csrfValid:verifyCsrfRequest,store:eventOutcomes}));
 app.use('/api/research/time-series-conditions',createTimeSeriesConditionRouter(timeSeriesConditionStore,{
   projects:researchProjects,
   evidence:id=>decisionIntelligenceStore.getEvidence(id),
