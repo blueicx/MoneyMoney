@@ -308,9 +308,11 @@ html[data-mm-density="wide"] .workspace-main { padding-inline: clamp(18px,2vw,38
 [data-prediction-basket] [data-basket-output] { font-size: 12px; line-height: 1.55; }
 [data-prediction-basket] [data-basket-output] p { margin: 8px 0; }
 [data-prediction-basket] [data-basket-output] li { margin: 6px 0; }
+[data-prediction-basket] [data-basket-report] { display: inline-flex; align-items: center; min-height: 36px; margin: 4px 8px 4px 0; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-card); color: var(--text); text-decoration: none; }
 @media (max-width: 600px) {
   [data-prediction-basket] [data-basket-leg] { grid-template-columns: repeat(2,minmax(0,1fr)); }
   [data-prediction-basket] .mm-basket-quote-prices { grid-template-columns: repeat(2,minmax(0,1fr)); }
   [data-prediction-basket] [data-basket-leg] label:first-child { grid-column: 1 / -1; }
   [data-prediction-basket] button { min-height: 44px; }
+  [data-prediction-basket] [data-basket-report] { min-height: 44px; }
 }
