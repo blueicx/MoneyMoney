@@ -31,3 +31,9 @@ test('quote confirmation requires administrator, CSRF, revision and idempotency 
   assert.equal((await post('/confirm',admin,data)).status,400);assert.equal((await post('/confirm',{...admin,'if-match':'0','idempotency-key':'basket-quote-001'},data)).status,200);assert.equal(confirmations,1);
  }finally{await new Promise(resolve=>server.close(resolve));}
 });
+
+test('basket records require admin and explicit versioned confirmation',async()=>{
+ const app=express();app.use(express.json());let saves=0;app.use('/basket',createPredictionBasketRouter({adminOnly:(req,res)=>{if(req.get('x-role')!=='admin'){res.sendStatus(403);return false;}req.user={id:'admin'};return true;},csrfValid:req=>req.get('x-csrf')==='valid',inputs:()=>({}),preview:()=>({}),quoteStore:{},records:{list:()=>({revision:1}),get:id=>({record:{id},evidenceStatus:'needs_review'}),confirm:()=>{saves++;return {executionEnabled:false};}}}));
+ const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));const base=`http://127.0.0.1:${server.address().port}/basket`;
+ try{const post=(headers,body)=>fetch(base+'/confirm',{method:'POST',headers:{'content-type':'application/json',...headers},body:JSON.stringify(body)}),admin={'x-role':'admin','x-csrf':'valid'},body={input:{},previewHash:'a'.repeat(64),confirmationToken:'b'.repeat(64),expiresAt:123,acknowledge:true};assert.equal((await fetch(base+'/records')).status,403);assert.equal((await fetch(base+'/records',{headers:admin})).status,200);assert.equal((await fetch(base+'/records/abc',{headers:admin})).status,200);assert.equal((await post(admin,body)).status,400);assert.equal((await post({...admin,'if-match':'0','idempotency-key':'basket-record-001'},body)).status,200);assert.equal(saves,1);}finally{await new Promise(resolve=>server.close(resolve));}
+});

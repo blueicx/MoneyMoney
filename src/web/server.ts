@@ -232,6 +232,7 @@ import { previewPredictionBasket } from '../features/prediction-basket-scenarios
 import { availableBasketRules,resolveBasketRelationship } from '../features/prediction-basket-sources';
 import { createPredictionBasketRouter } from './prediction-basket-routes';
 import { PredictionBasketQuoteStore } from '../features/prediction-basket-quote-store';
+import { PredictionBasketRecordStore } from '../features/prediction-basket-records';
 import { calculatePredictionPosition } from '../features/prediction-position-sizer';
 import { aiCommentaryConfigured, getAiMarketCommentary } from '../features/ai-commentary';
 import { getAiConfigurationStatus, testAiConnection, type AiChain } from '../features/ai-runtime-config';
@@ -4674,14 +4675,13 @@ const predictionBasketContext=()=>{
   return {now,history,list};
 };
 const predictionBasketQuotes=new PredictionBasketQuoteStore(stateStore,{rule:instrument=>{const m=/^prediction:(kalshi|polymarket):([^\s:]+)$/.exec(instrument);return m?predictionSettlementRepository.latest(m[1]==='kalshi'?'Kalshi':'Polymarket',m[2]):null;}});
-app.use('/api/prediction/basket',express.json(),createPredictionBasketRouter({adminOnly,csrfValid:verifyCsrfRequest,quoteStore:predictionBasketQuotes,inputs:()=>stateStore.transaction(()=>{
+const calculatePredictionBasket=(input:Parameters<typeof previewPredictionBasket>[0])=>{const {now,history,list}=predictionBasketContext();return previewPredictionBasket(input,{evidence:id=>predictionBasketQuotes.get(id)||decisionIntelligenceStore.getEvidence(id),relationship:id=>resolveBasketRelationship(id,{list:()=>list,history,now:()=>now}),now:()=>now});};
+const predictionBasketRecords=new PredictionBasketRecordStore(stateStore,calculatePredictionBasket);
+app.use('/api/prediction/basket',express.json(),createPredictionBasketRouter({adminOnly,csrfValid:verifyCsrfRequest,quoteStore:predictionBasketQuotes,records:predictionBasketRecords,inputs:()=>stateStore.transaction(()=>{
   const {list}=predictionBasketContext(),doc=predictionBasketQuotes.list(),saved=doc.records.map(row=>row.snapshot);const quotes=[...saved,...decisionIntelligenceStore.listEvidence('prediction').filter(row=>row.workspace==='prediction-basket-quote'&&verifyEvidenceSnapshotHash(row))].sort((a,b)=>b.fetchedAt.localeCompare(a.fetchedAt)).slice(0,200).map(row=>({id:row.id,hash:row.hash,instrument:row.instrument,observedAt:row.observedAt,fetchedAt:row.fetchedAt,currency:row.fields.currency,source:row.source.name}));
   const rules=availableBasketRules(list);
   return {quotes,quoteRevision:doc.revision,rules,relationships:list.map(row=>({id:row.record.id,left:row.record.left.instrument,right:row.record.right.instrument,relationship:row.record.relationship,ruleStatus:row.ruleStatus,attestedAt:row.record.attestedAt}))};
-}),preview:input=>stateStore.transaction(()=>{
-  const {now,history,list}=predictionBasketContext();
-  return previewPredictionBasket(input,{evidence:id=>predictionBasketQuotes.get(id)||decisionIntelligenceStore.getEvidence(id),relationship:id=>resolveBasketRelationship(id,{list:()=>list,history,now:()=>now}),now:()=>now});
-})}));
+}),preview:input=>predictionBasketRecords.preview(input)}));
 app.get('/api/prediction/settlement/:platform/:marketId', async (req,res)=>{
   const platform=String(req.params.platform||''),marketId=String(req.params.marketId||'');
   const context={market:'prediction',instrument:`prediction:${platform.toLowerCase()}:${marketId}`,source:platform||'unknown',updatedAt:new Date().toISOString()};
