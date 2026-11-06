@@ -176,6 +176,7 @@ html = html.replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (tag, attributes,
 });
 modules.guru.push(fs.readFileSync(path.join(source, 'guru-replay.js'), 'utf8'));
 modules.ai.push(fs.readFileSync(path.join(source, 'paper-lifecycle-workspace.js'), 'utf8'));
+modules.options.push(fs.readFileSync(path.join(source, 'option-roll-workspace.js'), 'utf8'));
 modules.tables.push(fs.readFileSync(path.join(source, 'table-tools.js'), 'utf8'));
 modules.research.push(
   fs.readFileSync(path.join(source, 'research-assistance-workspace.js'), 'utf8'),

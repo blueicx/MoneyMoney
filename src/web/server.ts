@@ -75,6 +75,8 @@ import { latestRebalanceRows, previewPortfolioRebalancing } from '../features/po
 import { previewPortfolioHedging } from '../features/portfolio-hedging';
 import { PortfolioHedgeStore } from '../features/portfolio-hedge-store';
 import { createPortfolioHedgingRouter } from './portfolio-hedging-routes';
+import {createOptionRollRouter} from './option-roll-routes';
+import {previewOptionRoll} from '../features/option-roll-preview';
 import { createPortfolioOptimizerService } from '../features/portfolio-optimizer-service';
 import { createPortfolioOptimizerRouter } from './portfolio-optimizer-routes';
 import { previewPortfolioRiskPath } from '../features/portfolio-risk-path';
@@ -657,6 +659,7 @@ app.use('/api/research/ai-evaluation-cohorts',createAiEvaluationCohortRouter(fro
   ...aiForecastLab.list(market).map(row=>({reference:'forecast/'+row.id,title:row.manifest.instrument+' · '+row.manifest.timeframe,status:row.status,model:row.actualModel||row.manifest.model,updatedAt:new Date(row.updatedAt).toISOString()})),
 ]));
 const savedStressSources=createSavedStressSourceAdapters({catalog:dataLakeCatalog,ledger:unifiedPaperLedgerStore});
+app.use('/api/research/option-roll',createOptionRollRouter({adminOnly,csrfValid:verifyCsrfRequest,preview:input=>previewOptionRoll(input,{loadOptionSnapshot:savedStressSources.loadOptionSnapshot,isRegisteredOptionIdentity:savedStressSources.isRegisteredIdentity})}));
 const savedStressScenarios=createStressScenarioStore({...savedStressSources,state:stateStore});
 app.use('/api/research/stress-scenarios',createStressScenarioRouter({store:savedStressScenarios,...savedStressSources}));
 app.use('/api/research/portfolio-risk-path',createPortfolioRiskPathRouter({adminOnly,csrfValid:verifyCsrfRequest,preview:input=>previewPortfolioRiskPath(input,{...savedStressSources,readRecord:id=>savedStressScenarios.read(id)})}));
