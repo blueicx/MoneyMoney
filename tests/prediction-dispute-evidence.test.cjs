@@ -33,7 +33,7 @@ test('dashboard uses the evidence-aware dispute stage for legacy records', async
   const old = { ...evidence({}), disputeStatus: 'not-disputed' };
   const panel = { dataset: {}, hidden: true, innerHTML: '', insertAdjacentHTML() {} };
   const timeline = buildSettlementTimeline(old); delete timeline.audit;
-  const context = { predictionRadarState: { cards: new Map([['x', { platform: 'Polymarket', id: '2468' }]]) }, document: { getElementById: () => panel }, fetch: async () => ({ ok: true, json: async () => ({ success: true, data: old, timeline }) }), safeNewsText: value => String(value ?? ''), renderPredictionRuleAudit: () => '', attachPredictionRelationshipCheck() {}, URL };
+  const context = { predictionRadarState: { cards: new Map([['x', { platform: 'Polymarket', id: '2468' }]]) }, document: { getElementById: () => panel }, fetch: async () => ({ ok: true, json: async () => ({ success: true, data: old, timeline }) }), safeNewsText: value => String(value ?? ''), renderPredictionRuleAudit: () => '', attachPredictionRelationshipCheck() {}, attachPredictionBasket() {}, URL };
   await require('node:vm').runInNewContext(render + ';togglePredictionSettlement("x")', context);
   assert.match(panel.innerHTML, /争议：未知/);
   assert.doesNotMatch(panel.innerHTML, /争议：not-disputed/);

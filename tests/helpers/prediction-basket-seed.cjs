@@ -1,0 +1,9 @@
+const fs=require('node:fs'),path=require('node:path');
+const root=process.env.MM_ACCEPTANCE_ROOT,{stateStore}=require(path.join(root,'dist/storage/sqlite-state')),{createEvidenceSnapshot}=require(path.join(root,'dist/features/decision-intelligence')),{decisionIntelligenceStore}=require(path.join(root,'dist/features/decision-intelligence-store')),{PredictionSettlementRepository,normalizeSettlementEvidence}=require(path.join(root,'dist/features/prediction-settlement')),{PredictionRelationshipStore}=require(path.join(root,'dist/features/prediction-relationship-audit'));
+const now=new Date().toISOString(),repository=new PredictionSettlementRepository(stateStore);
+const rules=['A','B'].map(id=>repository.save(normalizeSettlementEvidence({platform:'Kalshi',marketId:`BASKET-${id}`,capturedAt:now,payload:{status:'open',rules_primary:`Isolated fixture rule ${id}`}})));
+const quote=rule=>({market:'prediction',instrument:rule.instrument,probability:.5,observedAt:now,source:'ISOLATED FIXTURE',ruleHash:rule.rulesHash,evidenceRef:rule.evidenceHash});
+const relation=new PredictionRelationshipStore(stateStore).save({left:quote(rules[0]),right:quote(rules[1]),relationship:'left-implies-right',confirmed:true,reason:'隔离测试中人工声明的关系'},now);
+const evidence=rules.map((rule,i)=>createEvidenceSnapshot({id:`basket-quote-${i}`,market:'prediction',workspace:'prediction-basket-quote',instrument:rule.instrument,dataStatus:'historical',source:{id:'fixture',name:'隔离声明报价'},observedAt:now,fetchedAt:now,fields:{currency:'USD',quantityUnit:'contract',settlementBasis:'binary-0-1',payoutPerWinningContract:1,yesBid:.3,yesAsk:.4,noBid:.6,noAsk:.7,ruleHash:rule.rulesHash}}));
+evidence.forEach(row=>decisionIntelligenceStore.saveEvidence(row));
+fs.writeFileSync(path.join(process.env.MONEYMONEY_DATA_DIR,'basket-fixture.json'),JSON.stringify({asOf:now,relationId:relation.id,quotes:evidence.map(row=>row.id)}));
