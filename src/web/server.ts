@@ -229,8 +229,9 @@ import { InstrumentSilenceStore } from '../features/instrument-silence';
 import { PredictionRelationshipStore } from '../features/prediction-relationship-audit';
 import { createPredictionRelationshipRouter } from './prediction-relationship-routes';
 import { previewPredictionBasket } from '../features/prediction-basket-scenarios';
-import { resolveBasketRelationship } from '../features/prediction-basket-sources';
+import { availableBasketRules,resolveBasketRelationship } from '../features/prediction-basket-sources';
 import { createPredictionBasketRouter } from './prediction-basket-routes';
+import { PredictionBasketQuoteStore } from '../features/prediction-basket-quote-store';
 import { calculatePredictionPosition } from '../features/prediction-position-sizer';
 import { aiCommentaryConfigured, getAiMarketCommentary } from '../features/ai-commentary';
 import { getAiConfigurationStatus, testAiConnection, type AiChain } from '../features/ai-runtime-config';
@@ -4672,12 +4673,14 @@ const predictionBasketContext=()=>{
   const list=predictionRelationships.list({market:'prediction',now:new Date(now).toISOString(),ruleHash:instrument=>history(instrument).at(-1)?.rulesHash||null});
   return {now,history,list};
 };
-app.use('/api/prediction/basket',express.json(),createPredictionBasketRouter({adminOnly,csrfValid:verifyCsrfRequest,inputs:()=>stateStore.transaction(()=>{
-  const {list}=predictionBasketContext();const quotes=decisionIntelligenceStore.listEvidence('prediction').filter(row=>row.workspace==='prediction-basket-quote'&&verifyEvidenceSnapshotHash(row)).slice(0,200).map(row=>({id:row.id,hash:row.hash,instrument:row.instrument,observedAt:row.observedAt,fetchedAt:row.fetchedAt,currency:row.fields.currency,source:row.source.name}));
-  return {quotes,relationships:list.map(row=>({id:row.record.id,left:row.record.left.instrument,right:row.record.right.instrument,relationship:row.record.relationship,ruleStatus:row.ruleStatus,attestedAt:row.record.attestedAt}))};
+const predictionBasketQuotes=new PredictionBasketQuoteStore(stateStore,{rule:instrument=>{const m=/^prediction:(kalshi|polymarket):([^\s:]+)$/.exec(instrument);return m?predictionSettlementRepository.latest(m[1]==='kalshi'?'Kalshi':'Polymarket',m[2]):null;}});
+app.use('/api/prediction/basket',express.json(),createPredictionBasketRouter({adminOnly,csrfValid:verifyCsrfRequest,quoteStore:predictionBasketQuotes,inputs:()=>stateStore.transaction(()=>{
+  const {list}=predictionBasketContext(),doc=predictionBasketQuotes.list(),saved=doc.records.map(row=>row.snapshot);const quotes=[...saved,...decisionIntelligenceStore.listEvidence('prediction').filter(row=>row.workspace==='prediction-basket-quote'&&verifyEvidenceSnapshotHash(row))].sort((a,b)=>b.fetchedAt.localeCompare(a.fetchedAt)).slice(0,200).map(row=>({id:row.id,hash:row.hash,instrument:row.instrument,observedAt:row.observedAt,fetchedAt:row.fetchedAt,currency:row.fields.currency,source:row.source.name}));
+  const rules=availableBasketRules(list);
+  return {quotes,quoteRevision:doc.revision,rules,relationships:list.map(row=>({id:row.record.id,left:row.record.left.instrument,right:row.record.right.instrument,relationship:row.record.relationship,ruleStatus:row.ruleStatus,attestedAt:row.record.attestedAt}))};
 }),preview:input=>stateStore.transaction(()=>{
   const {now,history,list}=predictionBasketContext();
-  return previewPredictionBasket(input,{evidence:id=>decisionIntelligenceStore.getEvidence(id),relationship:id=>resolveBasketRelationship(id,{list:()=>list,history,now:()=>now}),now:()=>now});
+  return previewPredictionBasket(input,{evidence:id=>predictionBasketQuotes.get(id)||decisionIntelligenceStore.getEvidence(id),relationship:id=>resolveBasketRelationship(id,{list:()=>list,history,now:()=>now}),now:()=>now});
 })}));
 app.get('/api/prediction/settlement/:platform/:marketId', async (req,res)=>{
   const platform=String(req.params.platform||''),marketId=String(req.params.marketId||'');

@@ -1,7 +1,7 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 require('ts-node/register/transpile-only');
 const {normalizeSettlementEvidence}=require('../src/features/prediction-settlement');
-const {resolveBasketRelationship}=require('../src/features/prediction-basket-sources');
+const {resolveBasketRelationship,availableBasketRules}=require('../src/features/prediction-basket-sources');
 
 test('requires the pinned rule evidence before attestation and an unchanged verified current rule',()=>{
  const asOf=Date.parse('2026-10-03T00:01:00Z'),attestedAt='2026-10-03T00:00:30Z';
@@ -11,4 +11,10 @@ test('requires the pinned rule evidence before attestation and an unchanged veri
  assert.equal(resolveBasketRelationship('relation-1',deps),row);
  histories.set(a.instrument,[{...a,capturedAt:'2026-10-03T00:00:31Z'}]);assert.equal(resolveBasketRelationship('relation-1',deps),null);
  histories.set(a.instrument,[a,{...a,rulesText:'tampered'}]);assert.equal(resolveBasketRelationship('relation-1',deps),null);
+});
+
+test('rule choices use unchanged relationships and refuse ambiguous hashes',()=>{
+ const a={instrument:'prediction:kalshi:A',ruleHash:'a'.repeat(64)},b={instrument:'prediction:kalshi:B',ruleHash:'b'.repeat(64)},old={...a,ruleHash:'c'.repeat(64)};
+ assert.deepEqual(availableBasketRules([{ruleStatus:'unchanged',record:{left:a,right:b}},{ruleStatus:'changed',record:{left:old,right:b}}]),[a,b]);
+ assert.deepEqual(availableBasketRules([{ruleStatus:'unchanged',record:{left:a,right:b}},{ruleStatus:'unchanged',record:{left:old,right:b}}]),[b]);
 });
