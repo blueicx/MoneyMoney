@@ -5,6 +5,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { randomUUID } from 'node:crypto';
 import { DATA_ROOT, ensureDir } from '../utils/paths';
 import { getMacroCalendar } from './external-market-data';
 import { getEarningsCalendar } from './earnings-calendar';
@@ -89,7 +90,26 @@ let memoryCache: { ts: number; value: UpcomingEventCalendar } | null = null;
 let loading: { key: string; promise: Promise<UpcomingEventCalendar> } | null = null;
 const backgroundRefresh = new Map<string, Promise<void>>();
 let translationRefresh: Promise<void> | null = null;
+let cacheWriteTail: Promise<void> = Promise.resolve();
+let cacheGeneration = 0;
 let earningsCompanyLookup: Map<string, string> | null = null;
+
+/** Publish whole cache documents, in order; optional enrichment may not restore an older result. */
+function persistCalendar(value: UpcomingEventCalendar, generation: number): Promise<void> {
+  const task = cacheWriteTail.then(async () => {
+    if (generation !== cacheGeneration) return;
+    ensureDir(DATA_ROOT);
+    const temporary = `${DISK_CACHE}.${randomUUID()}.tmp`;
+    try {
+      await fs.promises.writeFile(temporary, JSON.stringify(value), 'utf8');
+      if (generation === cacheGeneration) await fs.promises.rename(temporary, DISK_CACHE);
+    } finally {
+      await fs.promises.unlink(temporary).catch(() => undefined);
+    }
+  });
+  cacheWriteTail = task.catch(() => undefined);
+  return task;
+}
 
 /**
  * ForexFactory uses compact English indicator names. A local dictionary keeps
@@ -544,18 +564,12 @@ async function enrichCalendarTranslations(value: UpcomingEventCalendar): Promise
   }
 }
 
-function startTranslationRefresh(value: UpcomingEventCalendar): void {
+function startTranslationRefresh(value: UpcomingEventCalendar, generation: number): void {
   if (translationRefresh) return;
   translationRefresh = enrichCalendarTranslations(value)
     .catch(() => undefined)
-    .then(() => {
-      try {
-        ensureDir(DATA_ROOT);
-        return fs.promises.writeFile(DISK_CACHE, JSON.stringify(value), 'utf8');
-      } catch {
-        return undefined;
-      }
-    })
+    .then(() => persistCalendar(value, generation))
+    .catch(() => undefined)
     .finally(() => {
       translationRefresh = null;
     });
@@ -649,12 +663,12 @@ export async function getUpcomingEventCalendar(requestedDays?: number, force = f
 
   const active = { key, promise: null as unknown as Promise<UpcomingEventCalendar> };
   active.promise = fetchUpcomingEventCalendar(days).then(async value => {
+    const generation = ++cacheGeneration;
     try {
-      ensureDir(DATA_ROOT);
-      await fs.promises.writeFile(DISK_CACHE, JSON.stringify(value), 'utf8');
+      await persistCalendar(value, generation);
     } catch {}
     memoryCache = { ts: Date.now(), value };
-    startTranslationRefresh(value);
+    startTranslationRefresh(value, generation);
     return value;
   }).catch(async error => {
     try {
