@@ -79,6 +79,8 @@ import {createOptionRollRouter} from './option-roll-routes';
 import {previewOptionRoll} from '../features/option-roll-preview';
 import {previewOptionLifecycleReview,optionLifecycleCurrentVersionsMatch} from '../features/option-lifecycle-review';
 import {OptionLifecycleStore} from '../features/option-lifecycle-store';
+import {previewTokenEconomics} from '../features/token-economics';
+import {createTokenEconomicsRouter} from './token-economics-routes';
 import { createPortfolioOptimizerService } from '../features/portfolio-optimizer-service';
 import { createPortfolioOptimizerRouter } from './portfolio-optimizer-routes';
 import { previewPortfolioRiskPath } from '../features/portfolio-risk-path';
@@ -661,6 +663,12 @@ app.use('/api/research/ai-evaluation-cohorts',createAiEvaluationCohortRouter(fro
   ...aiForecastLab.list(market).map(row=>({reference:'forecast/'+row.id,title:row.manifest.instrument+' · '+row.manifest.timeframe,status:row.status,model:row.actualModel||row.manifest.model,updatedAt:new Date(row.updatedAt).toISOString()})),
 ]));
 const savedStressSources=createSavedStressSourceAdapters({catalog:dataLakeCatalog,ledger:unifiedPaperLedgerStore});
+app.use('/api/research/token-economics',createTokenEconomicsRouter({adminOnly,csrfValid:verifyCsrfRequest,preview:input=>previewTokenEconomics(input,{evidence:id=>decisionIntelligenceStore.getEvidence(id),isRegisteredIdentity:savedStressSources.isRegisteredIdentity}),references:instrument=>{
+ if(!savedStressSources.isRegisteredIdentity(instrument))throw Error('虚拟币标的尚未登记');
+ const records=decisionIntelligenceStore.listEvidence('crypto',instrument).filter(e=>e.workspace==='token-economics'&&e.fields.kind==='token-economics');
+ if(records.length>200||records.some(e=>!verifyEvidenceSnapshotHash(e)))throw Error('已保存代币证据超出预算或 Hash 不可核验');
+ return {instrument,coverage:'partial',records:records.map(e=>({id:e.id,hash:e.hash,source:e.source,category:e.fields.category,supplyBasis:e.fields.supplyBasis??null,amount:e.fields.amount??null,unit:e.fields.unit??null,effectiveAt:e.fields.effectiveAt??null})),reason:'仅展示已有来源声明；未配置来源时没有数据，普通读取不执行采集。'};
+}}));
 const optionLifecycleDependencies={loadOptionSnapshot:savedStressSources.loadOptionSnapshot,isRegisteredOptionIdentity:savedStressSources.isRegisteredIdentity,evidence:(id:string)=>decisionIntelligenceStore.getEvidence(id),corporateActions:(input:{market:'stocks';instrument:string;asOf:string})=>dataLakeCatalog.listCorporateActionsAsOf(input)};
 const optionLifecycleStore=new OptionLifecycleStore(stateStore,input=>previewOptionLifecycleReview(input,optionLifecycleDependencies),Date.now,preview=>optionLifecycleCurrentVersionsMatch(preview,optionLifecycleDependencies));
 app.use('/api/research/option-roll',createOptionRollRouter({adminOnly,csrfValid:verifyCsrfRequest,preview:input=>previewOptionRoll(input,optionLifecycleDependencies),store:optionLifecycleStore,specifications:instrument=>{

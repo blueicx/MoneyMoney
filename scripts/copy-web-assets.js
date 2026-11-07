@@ -203,6 +203,7 @@ modules.research.push(
   fs.readFileSync(path.join(source, 'ai-evaluation-cohort-workspace.js'), 'utf8'),
   fs.readFileSync(path.join(source, 'stress-scenarios-workspace.js'), 'utf8'),
   fs.readFileSync(path.join(source, 'advanced-research-workspace.js'), 'utf8'),
+  fs.readFileSync(path.join(source, 'token-economics-workspace.js'), 'utf8'),
   fs.readFileSync(path.join(source, 'historical-universe-workspace.js'), 'utf8'),
 );
 modules.charts.push(
