@@ -82,6 +82,7 @@ import {OptionLifecycleStore} from '../features/option-lifecycle-store';
 import {previewTokenEconomics} from '../features/token-economics';
 import {createTokenEconomicsRouter} from './token-economics-routes';
 import {TokenEconomicsEvidenceStore} from '../features/token-economics-evidence';
+import {TokenEconomicsResearchStore} from '../features/token-economics-records';
 import { createPortfolioOptimizerService } from '../features/portfolio-optimizer-service';
 import { createPortfolioOptimizerRouter } from './portfolio-optimizer-routes';
 import { previewPortfolioRiskPath } from '../features/portfolio-risk-path';
@@ -665,10 +666,12 @@ app.use('/api/research/ai-evaluation-cohorts',createAiEvaluationCohortRouter(fro
 ]));
 const savedStressSources=createSavedStressSourceAdapters({catalog:dataLakeCatalog,ledger:unifiedPaperLedgerStore});
 const tokenEconomicsDeclarations=new TokenEconomicsEvidenceStore(stateStore,{isRegisteredIdentity:savedStressSources.isRegisteredIdentity});
-app.use('/api/research/token-economics',createTokenEconomicsRouter({adminOnly,csrfValid:verifyCsrfRequest,declarations:tokenEconomicsDeclarations,preview:input=>{
+const previewSavedTokenEconomics=(input:Parameters<typeof previewTokenEconomics>[0])=>{
  const declared=new Map(tokenEconomicsDeclarations.list(input?.instrument).records.map(r=>[r.id,r.snapshot]));
  return previewTokenEconomics(input,{evidence:id=>{const a=declared.get(id),b=decisionIntelligenceStore.getEvidence(id);if(a&&b)throw Error('代币证据 ID 冲突，不自动选择引用');return a||b;},isRegisteredIdentity:savedStressSources.isRegisteredIdentity});
-},references:instrument=>{
+};
+const tokenEconomicsResearch=new TokenEconomicsResearchStore(stateStore,previewSavedTokenEconomics);
+app.use('/api/research/token-economics',createTokenEconomicsRouter({adminOnly,csrfValid:verifyCsrfRequest,declarations:tokenEconomicsDeclarations,records:tokenEconomicsResearch,preview:previewSavedTokenEconomics,references:instrument=>{
  if(!savedStressSources.isRegisteredIdentity(instrument))throw Error('虚拟币标的尚未登记');
  const records=[...decisionIntelligenceStore.listEvidence('crypto',instrument).filter(e=>e.workspace==='token-economics'&&e.fields.kind==='token-economics'),...tokenEconomicsDeclarations.list(instrument).records.map(r=>r.snapshot)];
  if(new Set(records.map(r=>r.id)).size!==records.length)throw Error('代币证据 ID 冲突，不自动选择引用');
