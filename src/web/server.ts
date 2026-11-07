@@ -77,6 +77,8 @@ import { PortfolioHedgeStore } from '../features/portfolio-hedge-store';
 import { createPortfolioHedgingRouter } from './portfolio-hedging-routes';
 import {createOptionRollRouter} from './option-roll-routes';
 import {previewOptionRoll} from '../features/option-roll-preview';
+import {previewOptionLifecycleReview,optionLifecycleCurrentVersionsMatch} from '../features/option-lifecycle-review';
+import {OptionLifecycleStore} from '../features/option-lifecycle-store';
 import { createPortfolioOptimizerService } from '../features/portfolio-optimizer-service';
 import { createPortfolioOptimizerRouter } from './portfolio-optimizer-routes';
 import { previewPortfolioRiskPath } from '../features/portfolio-risk-path';
@@ -659,7 +661,15 @@ app.use('/api/research/ai-evaluation-cohorts',createAiEvaluationCohortRouter(fro
   ...aiForecastLab.list(market).map(row=>({reference:'forecast/'+row.id,title:row.manifest.instrument+' · '+row.manifest.timeframe,status:row.status,model:row.actualModel||row.manifest.model,updatedAt:new Date(row.updatedAt).toISOString()})),
 ]));
 const savedStressSources=createSavedStressSourceAdapters({catalog:dataLakeCatalog,ledger:unifiedPaperLedgerStore});
-app.use('/api/research/option-roll',createOptionRollRouter({adminOnly,csrfValid:verifyCsrfRequest,preview:input=>previewOptionRoll(input,{loadOptionSnapshot:savedStressSources.loadOptionSnapshot,isRegisteredOptionIdentity:savedStressSources.isRegisteredIdentity})}));
+const optionLifecycleDependencies={loadOptionSnapshot:savedStressSources.loadOptionSnapshot,isRegisteredOptionIdentity:savedStressSources.isRegisteredIdentity,evidence:(id:string)=>decisionIntelligenceStore.getEvidence(id),corporateActions:(input:{market:'stocks';instrument:string;asOf:string})=>dataLakeCatalog.listCorporateActionsAsOf(input)};
+const optionLifecycleStore=new OptionLifecycleStore(stateStore,input=>previewOptionLifecycleReview(input,optionLifecycleDependencies),Date.now,preview=>optionLifecycleCurrentVersionsMatch(preview,optionLifecycleDependencies));
+app.use('/api/research/option-roll',createOptionRollRouter({adminOnly,csrfValid:verifyCsrfRequest,preview:input=>previewOptionRoll(input,optionLifecycleDependencies),store:optionLifecycleStore,specifications:instrument=>{
+ if(!savedStressSources.isRegisteredIdentity(instrument))throw Error('期权标的尚未登记');
+ const candidates=decisionIntelligenceStore.listEvidence('options',instrument).filter(e=>e.workspace==='option-contract-specification'&&e.fields.kind==='option-contract-specification');
+ if(candidates.length>200)throw Error('规格候选超过读取预算，请明确整理引用');
+ if(candidates.some(e=>!verifyEvidenceSnapshotHash(e)))throw Error('已保存规格证据 Hash 不可核验');
+ return {instrument,records:candidates.map(e=>({id:e.id,hash:e.hash,contract:e.fields.contract,source:e.source,fetchedAt:e.fetchedAt,publishedAt:e.fields.publishedAt??null,sourceAuthenticity:'unverified'})),reason:'仅列出已保存的规格声明；来源名称、网址或 Hash 不证明官方真实性。'};
+}}));
 const savedStressScenarios=createStressScenarioStore({...savedStressSources,state:stateStore});
 app.use('/api/research/stress-scenarios',createStressScenarioRouter({store:savedStressScenarios,...savedStressSources}));
 app.use('/api/research/portfolio-risk-path',createPortfolioRiskPathRouter({adminOnly,csrfValid:verifyCsrfRequest,preview:input=>previewPortfolioRiskPath(input,{...savedStressSources,readRecord:id=>savedStressScenarios.read(id)})}));

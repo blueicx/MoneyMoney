@@ -9,6 +9,16 @@
 #option-roll-workspace :is(input,select) { width: 100%; }
 #option-roll-workspace button { cursor: pointer; }
 #option-roll-workspace :is(input,select,button,summary):focus-visible { outline: 2px solid var(--purple); outline-offset: 2px; }
+#option-roll-workspace [data-roll-lifecycle] { margin-top: 12px; }
+#option-roll-workspace [data-roll-specifications] { display: grid; gap: 6px; margin: 8px 0; }
+#option-roll-workspace [data-roll-specifications] label { display: flex; align-items: flex-start; gap: 8px; padding: 8px; border: 1px solid var(--border); border-radius: 7px; overflow-wrap: anywhere; }
+#option-roll-workspace [data-roll-specifications] input[type=checkbox] { flex: none; width: 18px; min-height: 18px; margin: 1px 0; accent-color: var(--purple); }
+#option-roll-workspace [data-roll-lifecycle-result] section { margin: 8px 0; padding: 8px; border-top: 1px solid var(--border); min-width: 0; }
+#option-roll-workspace [data-roll-lifecycle-result] h5 { margin: 8px 0; color: var(--text); overflow-wrap: anywhere; }
+#option-roll-workspace .mm-option-lifecycle-actions, #option-roll-workspace [data-roll-downloads] { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+#option-roll-workspace button:disabled { opacity: .55; cursor: not-allowed; }
+#option-roll-workspace [data-roll-report] { display: inline-flex; align-items: center; min-height: 40px; padding: 6px 10px; box-sizing: border-box; color: var(--text); background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 8px; text-decoration: none; }
+#option-roll-workspace [data-roll-report]:focus-visible { outline: 2px solid var(--purple); outline-offset: 2px; }
 .mm-auto-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .mm-auto-head h3 { margin: 0; font-size: 15px; }
 .mm-auto-head p { margin: 5px 0 0; color: var(--text-secondary); font-size: 12px; line-height: 1.5; }
