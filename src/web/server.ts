@@ -87,6 +87,7 @@ import {previewOnchainObservations,normalizeOnchainAddress} from '../features/on
 import {createOnchainObservationRouter} from './onchain-observation-routes';
 import {OnchainObservationEvidenceStore} from '../features/onchain-observation-evidence';
 import {OnchainObservationResearchStore} from '../features/onchain-observation-records';
+import {createStrategyResearchDriftRouter} from './strategy-research-drift-routes';
 import { createPortfolioOptimizerService } from '../features/portfolio-optimizer-service';
 import { createPortfolioOptimizerRouter } from './portfolio-optimizer-routes';
 import { previewPortfolioRiskPath } from '../features/portfolio-risk-path';
@@ -670,6 +671,7 @@ app.use('/api/research/ai-evaluation-cohorts',createAiEvaluationCohortRouter(fro
 ]));
 const savedStressSources=createSavedStressSourceAdapters({catalog:dataLakeCatalog,ledger:unifiedPaperLedgerStore});
 const onchainDeclarations=new OnchainObservationEvidenceStore(stateStore);
+app.use('/api/research/strategy-research-drift',createStrategyResearchDriftRouter({adminOnly,csrfValid:verifyCsrfRequest,list:market=>researchRepository.listExperiments(200).filter(r=>r.experiment?.market===market),read:id=>researchRepository.getExperiment(id)}));
 const previewSavedOnchainObservations=(input:Parameters<typeof previewOnchainObservations>[0])=>{
  const declared=new Map(onchainDeclarations.list().records.map(r=>[r.id,r.snapshot]));
  return previewOnchainObservations(input,{evidence:id=>{const legacy=decisionIntelligenceStore.getEvidence(id),manual=declared.get(id);if(legacy&&manual)throw Error('链上引用身份冲突');return manual||legacy;}});

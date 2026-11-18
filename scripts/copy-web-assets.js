@@ -209,6 +209,7 @@ modules.research.push(
   fs.readFileSync(path.join(source, 'onchain-observations-workspace.js'), 'utf8'),
   fs.readFileSync(path.join(source, 'onchain-observations-declarations-workspace.js'), 'utf8'),
   fs.readFileSync(path.join(source, 'onchain-observations-records-workspace.js'), 'utf8'),
+  fs.readFileSync(path.join(source, 'strategy-research-drift-workspace.js'), 'utf8'),
   fs.readFileSync(path.join(source, 'historical-universe-workspace.js'), 'utf8'),
 );
 modules.charts.push(
