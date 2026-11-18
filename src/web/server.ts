@@ -83,6 +83,8 @@ import {previewTokenEconomics} from '../features/token-economics';
 import {createTokenEconomicsRouter} from './token-economics-routes';
 import {TokenEconomicsEvidenceStore} from '../features/token-economics-evidence';
 import {TokenEconomicsResearchStore} from '../features/token-economics-records';
+import {previewOnchainObservations,normalizeOnchainAddress} from '../features/onchain-observations';
+import {createOnchainObservationRouter} from './onchain-observation-routes';
 import { createPortfolioOptimizerService } from '../features/portfolio-optimizer-service';
 import { createPortfolioOptimizerRouter } from './portfolio-optimizer-routes';
 import { previewPortfolioRiskPath } from '../features/portfolio-risk-path';
@@ -665,6 +667,12 @@ app.use('/api/research/ai-evaluation-cohorts',createAiEvaluationCohortRouter(fro
   ...aiForecastLab.list(market).map(row=>({reference:'forecast/'+row.id,title:row.manifest.instrument+' · '+row.manifest.timeframe,status:row.status,model:row.actualModel||row.manifest.model,updatedAt:new Date(row.updatedAt).toISOString()})),
 ]));
 const savedStressSources=createSavedStressSourceAdapters({catalog:dataLakeCatalog,ledger:unifiedPaperLedgerStore});
+app.use('/api/research/onchain-observations',createOnchainObservationRouter({adminOnly,csrfValid:verifyCsrfRequest,preview:input=>previewOnchainObservations(input,{evidence:id=>decisionIntelligenceStore.getEvidence(id)}),references:query=>{
+ const instrument=`crypto:${query.chain}:${query.address}`,asset=query.chain==='bitcoin'?'btc':query.contract?'erc20':'eth',candidates=decisionIntelligenceStore.listEvidence('crypto',instrument).filter(e=>['onchain-observation','onchain-address-label'].includes(e.workspace));
+ if(candidates.length>200||candidates.some(e=>!verifyEvidenceSnapshotHash(e)))throw Error('保存的链上引用超出预算或 Hash 不可核验');let excluded=0;
+ const records=candidates.flatMap(e=>{const f=e.fields;let matches=false;try{matches=f.kind===e.workspace&&f.chain===query.chain&&normalizeOnchainAddress(query.chain,f.address)===query.address&&(f.kind==='onchain-address-label'||f.asset===asset&&(query.contract?normalizeOnchainAddress('ethereum',f.contract)===query.contract:f.contract==null));}catch{}if(!matches){excluded++;return [];}return [{id:e.id,hash:e.hash,kind:e.workspace,source:e.source,observedAt:e.observedAt,fetchedAt:e.fetchedAt,transactionCount:Array.isArray(f.transactions)?f.transactions.length:null}];});
+ return {...query,instrument,records,excluded,networkReadEnabled:false,coverage:'partial',reason:'仅列出明确地址和资产的保存引用；公共来源尚未启用，许可、免费覆盖及真实响应需独立验收。'};
+}}));
 const tokenEconomicsDeclarations=new TokenEconomicsEvidenceStore(stateStore,{isRegisteredIdentity:savedStressSources.isRegisteredIdentity});
 const previewSavedTokenEconomics=(input:Parameters<typeof previewTokenEconomics>[0])=>{
  const declared=new Map(tokenEconomicsDeclarations.list(input?.instrument).records.map(r=>[r.id,r.snapshot]));
