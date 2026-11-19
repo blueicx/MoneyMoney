@@ -88,6 +88,8 @@ import {createOnchainObservationRouter} from './onchain-observation-routes';
 import {OnchainObservationEvidenceStore} from '../features/onchain-observation-evidence';
 import {OnchainObservationResearchStore} from '../features/onchain-observation-records';
 import {createStrategyResearchDriftRouter} from './strategy-research-drift-routes';
+import {previewStrategyResearchDrift,describeSavedStrategyResearch} from '../features/strategy-research-drift';
+import {StrategyResearchDriftStore} from '../features/strategy-research-drift-records';
 import { createPortfolioOptimizerService } from '../features/portfolio-optimizer-service';
 import { createPortfolioOptimizerRouter } from './portfolio-optimizer-routes';
 import { previewPortfolioRiskPath } from '../features/portfolio-risk-path';
@@ -660,6 +662,7 @@ const savedReviewAdapters=createSavedReviewAdapters(reviewQueue,{
   forwardSignals:id=>restrictedForwardStore.signals(id),
   forecasts:market=>aiForecastLab.list(market),
   savedSourceReport:market=>researchRepository.getSourceHealth(market),
+  strategyDriftReviews:market=>strategyResearchDriftStore.reviews(market),
 });
 app.use('/api/research/review-queue',createReviewQueueRouter(reviewQueue,market=>savedReviewAdapters.candidates(market as MarketId),reviewLifecycle));
 const frozenAiCohorts=new AiEvaluationCohorts(stateStore,{load:createSavedCohortCaseLoader({intent:aiEvaluationLab,forecast:aiForecastLab})});
@@ -671,7 +674,8 @@ app.use('/api/research/ai-evaluation-cohorts',createAiEvaluationCohortRouter(fro
 ]));
 const savedStressSources=createSavedStressSourceAdapters({catalog:dataLakeCatalog,ledger:unifiedPaperLedgerStore});
 const onchainDeclarations=new OnchainObservationEvidenceStore(stateStore);
-app.use('/api/research/strategy-research-drift',createStrategyResearchDriftRouter({adminOnly,csrfValid:verifyCsrfRequest,list:market=>researchRepository.listExperiments(200).filter(r=>r.experiment?.market===market),read:id=>researchRepository.getExperiment(id)}));
+const strategyResearchDriftStore=new StrategyResearchDriftStore(stateStore,{calculate:input=>previewStrategyResearchDrift(input,{read:id=>researchRepository.getExperiment(id)}),references:input=>Object.fromEntries((['baseline','comparison'] as const).map(side=>{const ref=input[side];try{return [side,{id:ref.id,hash:describeSavedStrategyResearch(researchRepository.getExperiment(ref.id),input.market).hash}];}catch{return [side,{id:ref.id,hash:null}];}}))});
+app.use('/api/research/strategy-research-drift',createStrategyResearchDriftRouter({adminOnly,csrfValid:verifyCsrfRequest,records:strategyResearchDriftStore,list:market=>researchRepository.listExperiments(200).filter(r=>r.experiment?.market===market),read:id=>researchRepository.getExperiment(id)}));
 const previewSavedOnchainObservations=(input:Parameters<typeof previewOnchainObservations>[0])=>{
  const declared=new Map(onchainDeclarations.list().records.map(r=>[r.id,r.snapshot]));
  return previewOnchainObservations(input,{evidence:id=>{const legacy=decisionIntelligenceStore.getEvidence(id),manual=declared.get(id);if(legacy&&manual)throw Error('链上引用身份冲突');return manual||legacy;}});

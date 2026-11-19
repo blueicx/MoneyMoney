@@ -2,12 +2,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { SQLiteStateStore } from '../storage/sqlite-state';
 import { MARKET_IDS, type MarketId } from './research-contracts';
 
-export type ReviewKind = 'research-reference-revision' | 'forward-maturity' | 'forecast-awaiting-score' | 'source-recheck';
+const validKinds = ['research-reference-revision','forward-maturity','forecast-awaiting-score','source-recheck','strategy-drift-review'] as const;
+export type ReviewKind = typeof validKinds[number];
+export const isReviewKind = (value: unknown): value is ReviewKind => (validKinds as readonly unknown[]).includes(value);
 export interface ReviewCandidate { kind: ReviewKind; referenceId: string; version: string; title: string; market?: MarketId; instrument?: string; summary?: string; evidenceRefs?: string[]; observedAt?:string }
 export interface ReviewItem extends ReviewCandidate { id: string; market: MarketId; invalidReason: string | null; contentHash:string }
 const digest = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const contentDigest=(item:Record<string,unknown>)=>{const {contentHash,...content}=item;return digest(content);};
-const validKinds: ReviewKind[] = ['research-reference-revision','forward-maturity','forecast-awaiting-score','source-recheck'];
 type State = Pick<SQLiteStateStore,'get'|'set'|'transaction'|'appendAudit'|'health'>;
 
 /** Versioned review queue. Reads never mutate source records. Completion is an audited, separate action. */

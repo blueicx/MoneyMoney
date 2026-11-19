@@ -382,6 +382,8 @@ html[data-mm-density="wide"] .workspace-main { padding-inline: clamp(18px,2vw,38
 .mm-strategy-research-drift .mm-strategy-drift-actions{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
 .mm-strategy-research-drift .mm-strategy-drift-actions button{margin:0;white-space:normal}
 .mm-strategy-research-drift [data-strategy-drift-output]{overflow-wrap:anywhere;min-width:0}
+.mm-strategy-research-drift [data-drift-research-status]{overflow-wrap:anywhere;min-width:0}
+.mm-strategy-research-drift [data-drift-research-status] button{max-width:100%;white-space:normal;text-align:left}
 .mm-strategy-research-drift pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:280px;overflow:auto}
 @media(max-width:600px){.mm-strategy-research-drift .mm-strategy-drift-fields{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:600px){.mm-onchain-observation .mm-onchain-source-fields{grid-template-columns:minmax(0,1fr)}}
