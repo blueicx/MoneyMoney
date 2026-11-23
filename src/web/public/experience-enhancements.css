@@ -396,5 +396,13 @@ html[data-mm-density="wide"] .workspace-main { padding-inline: clamp(18px,2vw,38
 .mm-research-workflow .mm-workflow-graph a{display:inline-block;margin:6px 10px 2px 0}
 .mm-research-workflow .mm-workflow-actions{display:flex;flex-wrap:wrap;gap:8px}
 .mm-research-workflow :is(input,select,textarea,button,a,summary):focus-visible{outline:2px solid var(--purple);outline-offset:2px}
+.mm-decision-training .mm-training-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:8px;align-items:end;margin-block:8px}
+.mm-decision-training .mm-training-grid label{display:grid;gap:4px;min-width:0}
+.mm-decision-training select{width:100%;min-width:0}
+.mm-decision-training .mm-training-links{display:flex;flex-wrap:wrap;gap:8px;margin-block:8px}
+.mm-decision-training :is(dl,p,li,section){overflow-wrap:anywhere}
+.mm-decision-training dl{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,.6fr);gap:5px}
+.mm-decision-training dd{margin:0}
+.mm-decision-training :is(input,select,button,a,summary):focus-visible{outline:2px solid var(--purple);outline-offset:2px}
 @media(max-width:600px){.mm-strategy-research-drift .mm-strategy-drift-fields{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:600px){.mm-onchain-observation .mm-onchain-source-fields{grid-template-columns:minmax(0,1fr)}}

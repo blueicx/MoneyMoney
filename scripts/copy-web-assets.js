@@ -189,6 +189,7 @@ modules.research.push(
   fs.readFileSync(path.join(source, 'ai-evaluation-workspace.js'), 'utf8'),
   fs.readFileSync(path.join(source, 'ai-forecast-workspace.js'), 'utf8'),
   fs.readFileSync(path.join(source, 'blind-session-workspace.js'), 'utf8'),
+  fs.readFileSync(path.join(source, 'decision-training-workspace.js'), 'utf8'),
   fs.readFileSync(path.join(source, 'portfolio-simulation-workspace.js'), 'utf8'),
   fs.readFileSync(path.join(source, 'restricted-validation-workspace.js'), 'utf8'),
   fs.readFileSync(path.join(source, 'candidate-workspace.js'), 'utf8'),

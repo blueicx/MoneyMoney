@@ -57,6 +57,9 @@ import {BlindSessionStore} from '../features/blind-sessions';
 import {createBlindSessionRouter} from './blind-session-routes';
 import {MarketReplayStore} from '../features/market-replay';
 import {createMarketReplayRouter} from './market-replay-routes';
+import { createDecisionTrainingRouter } from './decision-training-routes';
+import { DecisionTrainingStore } from '../features/decision-training-store';
+import { previewDecisionTrainingCase } from '../features/decision-training-case';
 import { createProjectReferenceResolver } from '../features/research-project-references';
 import { LiveKlineHub, liveKlineScope } from '../features/live-kline-stream';
 import { createLiveKlineRouter } from './live-kline-routes';
@@ -604,6 +607,12 @@ const marketReplayStore=new MarketReplayStore(stateStore,{
  loadBars:input=>dataLakeCatalog.queryBarsAsOf({...input,timeframe:'1d'}),
 });
 app.use('/api/research/market-replays',createMarketReplayRouter(marketReplayStore,verifyCsrfRequest));
+const decisionTrainingStore=new DecisionTrainingStore(stateStore,input=>previewDecisionTrainingCase(input,{
+  blind:id=>blindSessionStore.view(id),journal:id=>decisionIntelligenceStore.getDecision(id),replay:id=>marketReplayStore.view(id),
+}));
+app.use('/api/research/decision-training',createDecisionTrainingRouter({adminOnly,csrfValid:verifyCsrfRequest,store:decisionTrainingStore,
+  blind:blindSessionStore,replay:marketReplayStore,listJournal:(market,instrument)=>decisionIntelligenceStore.listDecisions(market,instrument),
+}));
 const aiEvaluationRunners=()=>{const rows=stateStore.get<AiRunner[]>('ai-paper-runners')||[];if(!stateStore.health.ok||!Array.isArray(rows))throw Error('跑单只读目录不可用');return rows;};
 const aiEvaluationLab=new AiEvaluationLab(stateStore,{
  load:ref=>{const runner=aiEvaluationRunners().find(r=>r.id===ref.runnerId),rows=stateStore.get<AiRunnerDecisionRecord[]>('ai-paper-runner-history:'+ref.runnerId)||[];if(!runner||!Array.isArray(rows))throw Error('原跑单或决策记录不可用');const decision=rows.find(d=>d.id===ref.decisionId);if(!decision)throw Error('未找到明确决策引用');return {runner,decision};},
