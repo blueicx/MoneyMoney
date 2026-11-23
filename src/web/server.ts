@@ -90,6 +90,9 @@ import {OnchainObservationResearchStore} from '../features/onchain-observation-r
 import {createStrategyResearchDriftRouter} from './strategy-research-drift-routes';
 import {previewStrategyResearchDrift,describeSavedStrategyResearch} from '../features/strategy-research-drift';
 import {StrategyResearchDriftStore} from '../features/strategy-research-drift-records';
+import { ResearchWorkflowStore } from '../features/research-workflow-store';
+import { createSavedWorkflowSources } from '../features/research-workflow-sources';
+import { createResearchWorkflowRouter } from './research-workflow-routes';
 import { createPortfolioOptimizerService } from '../features/portfolio-optimizer-service';
 import { createPortfolioOptimizerRouter } from './portfolio-optimizer-routes';
 import { previewPortfolioRiskPath } from '../features/portfolio-risk-path';
@@ -711,6 +714,9 @@ app.use('/api/research/option-roll',createOptionRollRouter({adminOnly,csrfValid:
  return {instrument,records:candidates.map(e=>({id:e.id,hash:e.hash,contract:e.fields.contract,source:e.source,fetchedAt:e.fetchedAt,publishedAt:e.fields.publishedAt??null,sourceAuthenticity:'unverified'})),reason:'仅列出已保存的规格声明；来源名称、网址或 Hash 不证明官方真实性。'};
 }}));
 const savedStressScenarios=createStressScenarioStore({...savedStressSources,state:stateStore});
+const workflowSources=createSavedWorkflowSources({catalog:dataLakeCatalog,projects:researchProjects,screening:timeSeriesConditionStore,stress:savedStressScenarios,experiment:id=>researchRepository.getExperiment(id)});
+const researchWorkflows=new ResearchWorkflowStore(stateStore,{projectMarket:workflowSources.projectMarket,resolve:workflowSources.resolve,dependencyFailure:workflowSources.dependencyFailure,buildReport:workflowSources.checkedProjectReport});
+app.use('/api/research/workflows',createResearchWorkflowRouter({adminOnly,csrfValid:verifyCsrfRequest,store:researchWorkflows,evidence:workflowSources.lookup}));
 app.use('/api/research/stress-scenarios',createStressScenarioRouter({store:savedStressScenarios,...savedStressSources}));
 app.use('/api/research/portfolio-risk-path',createPortfolioRiskPathRouter({adminOnly,csrfValid:verifyCsrfRequest,preview:input=>previewPortfolioRiskPath(input,{...savedStressSources,readRecord:id=>savedStressScenarios.read(id)})}));
 app.use('/api/research/simulation-execution',createSimulationExecutionRouter({adminOnly,csrfValid:verifyCsrfRequest,preview:input=>previewSimulationExecution(input,{catalog:dataLakeCatalog})}));

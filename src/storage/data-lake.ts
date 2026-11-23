@@ -593,6 +593,55 @@ export class DataLakeCatalog {
     if(partitions.some(row=>!row))return null;return hash({snapshot,partitions});
   }
 
+  /** Read an exact saved identity and bounded file proof without querying or writing bars. */
+  readWorkflowSnapshot(market: MarketId, id: string): { id: string; instrument: string; contentHash: string; verificationHash: string } | null {
+    try {
+      if (typeof id !== 'string' || !id || id.length > 200) return null;
+      const root = fs.realpathSync(this.lakeRoot);
+      let remaining = 8 * 1024 * 1024;
+      const file = (location: string) => {
+        const actual = fs.realpathSync(location), local = path.relative(root, actual);
+        if (!local || path.isAbsolute(local) || local === '..' || local.startsWith('..' + path.sep)) throw Error('快照不在数据湖内');
+        const stat = fs.statSync(actual);
+        if (!stat.isFile() || stat.size > remaining) throw Error('快照文件无法读取或超出流程核验预算');
+        const fd = fs.openSync(actual, 'r');
+        try {
+          const buffer = Buffer.alloc(stat.size + 1);
+          let length = 0;
+          while (length < buffer.length) {
+            const count = fs.readSync(fd, buffer, length, buffer.length - length, null);
+            if (!count) break;
+            length += count;
+          }
+          if (length !== stat.size) throw Error('快照文件在核验期间变化');
+          remaining -= length;
+          return buffer.subarray(0, length);
+        } finally { fs.closeSync(fd); }
+      };
+      if (id.startsWith('option_snapshot_')) {
+        if (market !== 'options') return null;
+        const record = this.optionSnapshotRecord(id);
+        if (!record || record.market !== market || !Number.isFinite(Date.parse(record.fetchedAt)) || Date.parse(record.fetchedAt) > Date.now()) return null;
+        const bytes = file(record.path);
+        if (!this.optionSnapshotMatches(id, bytes)) return null;
+        return { id, instrument: record.instrument, contentHash: record.contentHash,
+          verificationHash: hash({ id, instrument: record.instrument, fetchedAt: record.fetchedAt, fileHash: crypto.createHash('sha256').update(bytes).digest('hex') }) };
+      }
+      const snapshot = this.getSnapshot(id);
+      if (!snapshot || snapshot.market !== market || snapshot.dataset !== 'bars' || !Number.isFinite(Date.parse(snapshot.asOf)) || Date.parse(snapshot.asOf) > Date.now()) return null;
+      const proof = this.verifySavedSnapshotTuple(snapshot), instrument = this.resolveInstrument(market, snapshot.instrument)?.id;
+      if (!proof.verified || !instrument || !proof.partitions.length) return null;
+      const partitions = proof.partitions.map(part => {
+        const row = this.db.prepare('SELECT * FROM dataset_partitions WHERE id=?').get(part.id) as Record<string, any> | undefined;
+        if (!row || !part.fileHash || !Number.isFinite(Date.parse(row.published_at)) || Date.parse(row.published_at) > Date.parse(snapshot.asOf) ||
+            crypto.createHash('sha256').update(file(String(row.path))).digest('hex') !== part.fileHash) throw Error('固定分区文件或发布时间不可核验');
+        return row;
+      });
+      const availabilityProof = id.startsWith('snapshot_observed_') ? this.readAvailabilityProof(snapshot, partitions) : null;
+      return { id, instrument, contentHash: snapshot.contentHash, verificationHash: hash({ snapshot, partitions: proof.partitions, availabilityProof }) };
+    } catch { return null; }
+  }
+
   verifySavedSnapshotTuple(snapshot:PointInTimeSnapshot):{snapshot:PointInTimeSnapshot;partitions:Array<{id:string;contentHash:string;fileHash:string|null}>;verified:boolean;reason?:string}{
     const saved=this.getSnapshot(snapshot.id);if(!saved||JSON.stringify(saved)!==JSON.stringify(snapshot))return {snapshot,partitions:[],verified:false,reason:'固定快照元组与目录中的保存记录不一致'};
     const ids=snapshot.partitionId.split(',');if(!ids.length||ids.length>200||ids.some(id=>!id))return {snapshot,partitions:[],verified:false,reason:'固定快照分区引用无效'};

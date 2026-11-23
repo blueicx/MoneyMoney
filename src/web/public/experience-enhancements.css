@@ -385,5 +385,16 @@ html[data-mm-density="wide"] .workspace-main { padding-inline: clamp(18px,2vw,38
 .mm-strategy-research-drift [data-drift-research-status]{overflow-wrap:anywhere;min-width:0}
 .mm-strategy-research-drift [data-drift-research-status] button{max-width:100%;white-space:normal;text-align:left}
 .mm-strategy-research-drift pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:280px;overflow:auto}
+.mm-research-workflow .mm-workflow-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr));gap:8px;align-items:end;margin:8px 0}
+.mm-research-workflow .mm-workflow-fields[hidden]{display:none}
+.mm-research-workflow label,.mm-research-workflow fieldset,.mm-research-workflow .mm-workflow-graph>li{min-width:0;overflow-wrap:anywhere}
+.mm-research-workflow .mm-workflow-fields label{display:grid;gap:4px}
+.mm-research-workflow .mm-workflow-fields :is(input,select,textarea){width:100%;min-width:0;box-sizing:border-box}
+.mm-research-workflow fieldset,.mm-research-workflow .mm-workflow-graph>li{border:1px solid var(--border);border-radius:8px;padding:8px;margin-block:6px;background:var(--bg-card)}
+.mm-research-workflow .mm-workflow-graph{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr));gap:8px;padding-inline-start:1.5rem}
+.mm-research-workflow .mm-workflow-graph span{display:block;margin-top:4px}
+.mm-research-workflow .mm-workflow-graph a{display:inline-block;margin:6px 10px 2px 0}
+.mm-research-workflow .mm-workflow-actions{display:flex;flex-wrap:wrap;gap:8px}
+.mm-research-workflow :is(input,select,textarea,button,a,summary):focus-visible{outline:2px solid var(--purple);outline-offset:2px}
 @media(max-width:600px){.mm-strategy-research-drift .mm-strategy-drift-fields{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:600px){.mm-onchain-observation .mm-onchain-source-fields{grid-template-columns:minmax(0,1fr)}}
