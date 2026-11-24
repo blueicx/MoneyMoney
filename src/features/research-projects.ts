@@ -94,6 +94,9 @@ export class ResearchProjectStore {
  conclude(projectId:string,version:number,input:{text:string;linkIds:string[]}) {
   return this.change(projectId,version,'conclusion-added',p=>{const value=text(input?.text,'阶段结论');if(!Array.isArray(input.linkIds)||!input.linkIds.length||input.linkIds.length>50||new Set(input.linkIds).size!==input.linkIds.length)throw Error('结论必须选择1–50个明确引用');const refs=input.linkIds.map(key=>{const ref=p.links.find(r=>r.linkId===key);if(!ref)throw Error('结论引用未关联到本项目');const current=this.pinnedReference(ref);if(current.hash!==ref.hash||current.expired||current.revisionHash&&current.revisionHash!==ref.hash)throw Error('引用已修订或过期，请先复查并明确关联新的证据版本');return ref;});if(p.conclusions.length>=100)throw Error('阶段结论已达上限，未覆盖旧结论');p.conclusions.push({id:'conclusion_'+randomUUID(),text:value,at:this.clock(),references:structuredClone(refs)});});
  }
+ reviseHypothesis(projectId:string,version:number,hypothesis:string) {
+  return this.change(projectId,version,'collaboration-hypothesis-revised',p=>{p.hypothesis=text(hypothesis,'假设');});
+ }
  private pendingReviews(p:ResearchProject,coalesceOpen=false){
   const pending:Review[]=[],seen=new Set(p.reviews.map(r=>r.id)),resolved=new Map<string,ProjectReferenceState|null>();
   for(const c of p.conclusions)for(const r of c.references){let current:ProjectReferenceState|null=null;

@@ -16,3 +16,19 @@ test('private signal, scenario and evidence responses never enter offline cache'
   }
   assert.deepEqual(stored,[]);
 });
+test('collaboration pages and private report downloads bypass service worker navigation caching', async () => {
+  const events={}, stored=[];
+  vm.runInNewContext(fs.readFileSync(require('node:path').join(__dirname,'../src/web/public/sw.js'),'utf8'),{
+    self:{addEventListener:(name,callback)=>events[name]=callback,location:{origin:'https://example.test'}},URL,Response,
+    fetch:async()=>new Response('private research report'),
+    caches:{open:async()=>({put:async(key)=>stored.push(key)}),match:async()=>null},
+  });
+  for(const endpoint of ['/private-research','/private-research.html','/research-collaboration-admin',
+    '/api/private-research/projects/project_fixture/export?format=html','/api/research/collaboration/accounts']){
+    let intercepted=false;
+    events.fetch({request:{method:'GET',mode:'navigate',url:'https://example.test'+endpoint},respondWith:()=>{intercepted=true;}});
+    assert.equal(intercepted,false,endpoint);
+  }
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(stored,[]);
+});

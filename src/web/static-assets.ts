@@ -22,8 +22,8 @@ function sendPrecompressed(req: Request, res: Response, file: string, cache: str
   res.sendFile(path.basename(selected), { root: path.dirname(selected) });
 }
 
-export function sendBuiltPage(req: Request, res: Response, directory: string, page: 'index.html' | 'login.html'): void {
-  sendPrecompressed(req, res, path.join(directory, page), 'no-cache');
+export function sendBuiltPage(req: Request, res: Response, directory: string, page: 'index.html' | 'login.html' | 'private-research.html'): void {
+  sendPrecompressed(req, res, path.join(directory, page), page === 'private-research.html' ? 'private, no-store' : 'no-cache');
 }
 
 export function registerBuiltAssets(app: Express, directory: string): void {

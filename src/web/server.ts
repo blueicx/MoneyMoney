@@ -42,6 +42,9 @@ import { createPortfolioSimulationRouter } from './portfolio-simulation-routes';
 import { TelegramProjectSubscriptions, telegramProjectCommandReply } from '../features/telegram-project-subscriptions';
 import { ResearchProjectReviewWorker } from '../features/research-project-review-worker';
 import { createResearchProjectRouter } from './research-project-routes';
+import { ResearchCollaboratorAccounts } from '../features/research-collaboration-accounts';
+import { ResearchCollaborationSpace } from '../features/research-collaboration-space';
+import { createResearchCollaboratorRouter, createResearchCollaborationAdminRouter } from './research-collaboration-routes';
 import { StrategyDefinitionStore } from '../features/strategy-definitions';
 import { createStrategyDefinitionRouter } from './strategy-definition-routes';
 import {RestrictedForwardStore} from '../features/restricted-forward';
@@ -552,8 +555,33 @@ app.get('/login', (req, res) => {
   } catch {}
   sendBuiltPage(req, res, path.join(__dirname, 'public'), 'login.html');
 });
+const timeSeriesConditionStore=new TimeSeriesConditionStore(stateStore,id=>decisionIntelligenceStore.getEvidence(id));
+const researchProjects=new ResearchProjectStore(stateStore,createProjectReferenceResolver({
+  study:id=>{if(/^psim_[a-f0-9]{64}$/.test(id))return portfolioSimulationStore.reference(id);if(/^blind_[a-f0-9]{64}$/.test(id))return blindSessionStore.reference(id);if(/^aif_[a-f0-9]{64}$/.test(id))return aiForecastLab.reference(id);return null;},
+  evidence:id=>decisionIntelligenceStore.getEvidence(id),verifyEvidence:verifyEvidenceSnapshotHash,
+  partition:id=>dataLakeCatalog.listPartitions().find(row=>row.id===id)||null,experiment:id=>researchRepository.getExperiment(id),
+  decision:id=>decisionIntelligenceStore.getDecision(id),signal:id=>decisionIntelligenceStore.getSignalOutcome(id),
+  revisions:market=>dataLakeCatalog.listRevisions(market),partitions:()=>dataLakeCatalog.listPartitions(),
+  strategy:id=>{try{return strategyCandidateRegistry.get(id);}catch{return null;}},task:id=>researchRepository.getJob(id),
+  account:id=>{const account=unifiedPaperLedgerStore.getAccount(id);const runners=stateStore.get<import('../features/ai-paper-runner').AiRunner[]>('ai-paper-runners');if(!account||!('runnerId' in account)||!Array.isArray(runners))return null;const runner=runners.find(r=>r.id===account.runnerId&&r.accountId===id);return runner?{account,runner}:null;},
+  conditionHit:id=>timeSeriesConditionStore.reference(id),
+}));
+const researchCollaborators=new ResearchCollaboratorAccounts(stateStore);
+const privateResearchSpace=new ResearchCollaborationSpace(stateStore,researchProjects,id=>researchCollaborators.exists(id));
+app.get(['/private-research','/research-collaboration-admin'],(req,res)=>{
+  res.setHeader('Cache-Control','private, no-store');
+  res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
+  if(req.path==='/research-collaboration-admin'){
+    let admin=false;
+    try {admin=verifyLoginToken(extractAuthToken(req))?.role==='admin';}catch{}
+    if(!admin){res.redirect('/login?next=%2Fresearch-collaboration-admin');return;}
+  }
+  sendBuiltPage(req,res,path.join(__dirname,'public'),'private-research.html');
+});
+app.use('/api/private-research',createResearchCollaboratorRouter(researchCollaborators,privateResearchSpace));
 registerAuthRoutes(app);
 registerApiAuthProtection(app);
+app.use('/api/research/collaboration',createResearchCollaborationAdminRouter({adminOnly,csrfValid:verifyCsrfRequest,accounts:researchCollaborators,space:privateResearchSpace,projects:researchProjects}));
 app.use('/api/data',createDataAssetRouter(new DataAssetService(dataLakeCatalog,stateStore,dataLakeWorker),new OptionSnapshotRecovery(DATA_ROOT,dataLakeCatalog,stateStore)));
 app.use('/api/research/options-surface',createOptionsSurfaceRouter({list:input=>dataLakeCatalog.listOptionSnapshots(input).flatMap(row=>{
   const underlyingMarket=row.underlyingMarket;
@@ -568,17 +596,6 @@ const snapshotComparisonChoices=createSnapshotComparisonStore({
   resolveIdentity:(market,instrument)=>{const ref=dataLakeCatalog.resolveInstrument(market as MarketId,instrument);return ref?{market,instrument:ref.id}:null;},
 });
 app.use('/api/research/snapshot-comparisons',createSnapshotComparisonRouter({catalog:dataLakeCatalog,choices:snapshotComparisonChoices,adminOnly,csrfValid:verifyCsrfRequest}));
-const timeSeriesConditionStore=new TimeSeriesConditionStore(stateStore,id=>decisionIntelligenceStore.getEvidence(id));
-const researchProjects=new ResearchProjectStore(stateStore,createProjectReferenceResolver({
-  study:id=>{if(/^psim_[a-f0-9]{64}$/.test(id))return portfolioSimulationStore.reference(id);if(/^blind_[a-f0-9]{64}$/.test(id))return blindSessionStore.reference(id);if(/^aif_[a-f0-9]{64}$/.test(id))return aiForecastLab.reference(id);return null;},
-  evidence:id=>decisionIntelligenceStore.getEvidence(id),verifyEvidence:verifyEvidenceSnapshotHash,
-  partition:id=>dataLakeCatalog.listPartitions().find(row=>row.id===id)||null,experiment:id=>researchRepository.getExperiment(id),
-  decision:id=>decisionIntelligenceStore.getDecision(id),signal:id=>decisionIntelligenceStore.getSignalOutcome(id),
-  revisions:market=>dataLakeCatalog.listRevisions(market),partitions:()=>dataLakeCatalog.listPartitions(),
-  strategy:id=>{try{return strategyCandidateRegistry.get(id);}catch{return null;}},task:id=>researchRepository.getJob(id),
-  account:id=>{const account=unifiedPaperLedgerStore.getAccount(id);const runners=stateStore.get<import('../features/ai-paper-runner').AiRunner[]>('ai-paper-runners');if(!account||!('runnerId' in account)||!Array.isArray(runners))return null;const runner=runners.find(r=>r.id===account.runnerId&&r.accountId===id);return runner?{account,runner}:null;},
-  conditionHit:id=>timeSeriesConditionStore.reference(id),
-}));
 const projectReviewWorker=new ResearchProjectReviewWorker(stateStore,researchProjects,Date.now,error=>logger.warn('local project reference review failed',{reason:error instanceof Error?error.message:'本地复查失败'}));
 const telegramProjectSubscriptions=new TelegramProjectSubscriptions(stateStore,researchProjects,researchRepository,{isOwner:chat=>telegramAdminChatIds().has(chat),suppressed:chat=>!telegramInteractionBot||telegramAlertSuppressed(chat,'normal'),link:market=>buildTelegramDeepLink(process.env.PUBLIC_WEB_BASE_URL||telegramPublicBaseUrl(),{market,instrument:'',workspace:'research-lab'})});
 app.use('/api/research/projects',createResearchProjectRouter(researchProjects,()=>projectReviewWorker.status()));

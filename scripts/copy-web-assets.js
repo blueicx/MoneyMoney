@@ -294,8 +294,13 @@ for (const sourceOnlyFile of ['modules/dashboard-runtime.js', 'modules/dashboard
   fs.rmSync(path.join(target, sourceOnlyFile), { force: true });
 }
 fs.writeFileSync(path.join(target, 'index.html'), deferStockChartMarkup(html));
+const privateResearchPage = path.join(target, 'private-research.html');
+fs.writeFileSync(privateResearchPage, fs.readFileSync(privateResearchPage, 'utf8').replace(
+  /((?:src|href)=")\/(private-research\.(js|css))"/g,
+  (_match, start, file, extension) => start + emit('private-research', fs.readFileSync(path.join(source, file)), extension) + '"',
+));
 fs.writeFileSync(path.join(target, 'asset-manifest.json'), JSON.stringify(manifest, null, 2));
-for (const page of ['index.html', 'login.html']) {
+for (const page of ['index.html', 'login.html', 'private-research.html']) {
   const file = path.join(target, page);
   const content = fs.readFileSync(file);
   fs.writeFileSync(file + '.gz', zlib.gzipSync(content, { level: 9 }));

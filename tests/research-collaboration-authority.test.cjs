@@ -1,0 +1,31 @@
+const test=require('node:test'),assert=require('node:assert/strict');
+require('ts-node/register/transpile-only');
+const {authorizeResearchObject}=require('../src/features/research-collaboration-authority');
+const projectId='project_00000000-0000-0000-0000-000000000001',other='project_00000000-0000-0000-0000-000000000002';
+const accountId='research_account_00000000-0000-0000-0000-000000000001',second='research_account_00000000-0000-0000-0000-000000000002';
+const member={role:'collaborator',accountId,enabled:true},project={kind:'project',market:'stocks',projectId};
+const hash='a'.repeat(64),grant={accountId,market:'stocks',projectId,level:'view',revokedAt:null,references:[{linkId:'link-fixed',contentHash:hash}]};
+test('an administrator retains access while an enabled collaborator needs a matching current grant',()=>{
+ assert.equal(authorizeResearchObject({role:'admin'},project,'edit'),true);
+ assert.equal(authorizeResearchObject({role:'guest'},project,'view',grant),false);
+ assert.equal(authorizeResearchObject(member,project,'view'),false);
+ assert.equal(authorizeResearchObject(member,project,'view',grant),true);
+ assert.equal(authorizeResearchObject(member,{...project,market:'crypto'},'view',grant),false);
+ assert.equal(authorizeResearchObject(member,{...project,projectId:other},'view',grant),false);
+ assert.equal(authorizeResearchObject({...member,accountId:second},project,'view',grant),false);
+ assert.equal(authorizeResearchObject({...member,enabled:false},project,'view',grant),false);
+ assert.equal(authorizeResearchObject(member,project,'view',{...grant,revokedAt:'2026-01-01T00:00:00Z'}),false);
+});
+test('project roles and explicit link version permissions do not give management or cross-reference access',()=>{
+ const ref={...project,kind:'reference',linkId:'link-fixed',contentHash:hash};
+ assert.equal(authorizeResearchObject(member,project,'comment',grant),false);
+ assert.equal(authorizeResearchObject(member,project,'comment',{...grant,level:'comment'}),true);
+ assert.equal(authorizeResearchObject(member,project,'edit',{...grant,level:'comment'}),false);
+ assert.equal(authorizeResearchObject(member,project,'edit',{...grant,level:'edit'}),true);
+ assert.equal(authorizeResearchObject(member,project,'manage',{...grant,level:'edit'}),false);
+ assert.equal(authorizeResearchObject(member,ref,'export',grant),true);
+ assert.equal(authorizeResearchObject(member,{...ref,contentHash:'b'.repeat(64)},'export',grant),false);
+ assert.equal(authorizeResearchObject(member,{...ref,projectId:other},'view',grant),false);
+ assert.equal(authorizeResearchObject(member,ref,'view',{...grant,references:[]}),false);
+ assert.equal(authorizeResearchObject(member,ref,'edit',{...grant,level:'edit'}),false);
+});

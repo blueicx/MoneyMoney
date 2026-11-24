@@ -1,0 +1,82 @@
+const test=require('node:test'), assert=require('node:assert/strict'), path=require('node:path'), {randomUUID}=require('node:crypto');
+require('ts-node/register/transpile-only');
+const {SQLiteStateStore}=require('../src/storage/sqlite-state');
+const {ResearchProjectStore}=require('../src/features/research-projects');
+const {ResearchCollaborationSpace}=require('../src/features/research-collaboration-space');
+const accountId='research_account_'+randomUUID(), owner={role:'admin'}, member={role:'collaborator',accountId,enabled:true};
+const hash='a'.repeat(64);
+function fixture(t){
+ const root=process.env.MONEYMONEY_DATA_DIR, db=new SQLiteStateStore(path.join(root,randomUUID()+'.sqlite'),root);
+ t.after(()=>db.close());
+ const projects=new ResearchProjectStore(db,()=>({market:'stocks',hash,updatedAt:'2026-01-01T00:00:00Z'}));
+ const create=title=>projects.create({market:'stocks',title,question:'Test question',hypothesis:'Test hypothesis',counterEvidence:'Test counterevidence',acceptance:'Test acceptance'});
+ const space=new ResearchCollaborationSpace(db,projects,id=>id===accountId,()=>Date.UTC(2026,10,24));
+ return {space,projects,db,create};
+}
+function save(space,principal,actor,command,key=randomUUID()){
+ const preview=space.preview(principal,actor,command);
+ const proof={...preview,acknowledge:true,requestId:key};
+ return {result:space.confirm(principal,actor,command,proof),proof};
+}
+test('only explicitly shared pinned references appear in search, detail and export; revocation is immediate',t=>{
+ const {space,projects,create}=fixture(t), project=create('Shared example'), hidden=create('Unshared example');
+ const p=projects.link(project.id,project.version,{kind:'evidence',id:'private-snapshot'});
+ const p2=projects.link(project.id,p.version,{kind:'evidence',id:'shared-snapshot'});
+ const link=p2.links[1], cmd={kind:'grant',projectId:project.id,accountId,level:'view',references:[{linkId:link.linkId,contentHash:link.hash}]};
+ assert.deepEqual(space.list(member),[]);
+ const {result,proof}=save(space,owner,'owner',cmd);
+ assert.deepEqual(space.confirm(owner,'owner',cmd,proof),result);
+ assert.deepEqual(space.list(member,'private-snapshot'),[]);
+ assert.equal(space.list(member,'shared-snapshot')[0].id,project.id);
+ const output=space.read(member,project.id,'export');
+ assert.deepEqual(output.references.map(ref=>ref.id),['shared-snapshot']);
+ assert.doesNotMatch(JSON.stringify(output),/private-snapshot|Unshared/);
+ assert.throws(()=>space.read(member,hidden.id),{message:'研究对象不存在'});
+ assert.throws(()=>space.read(member,project.id,'view',p.links[0].linkId),{message:'研究对象不存在'});
+ assert.equal(space.read(member,project.id,'view',link.linkId).hash,hash);
+ assert.throws(()=>space.preview(member,accountId,{kind:'comment',projectId:project.id,text:'No permission'}),{message:'研究对象不存在'});
+ save(space,owner,'owner',{kind:'grant',projectId:project.id,accountId,level:null,references:[]});
+ assert.throws(()=>space.read(member,project.id,'export'),{message:'研究对象不存在'});
+});
+test('project comment and hypothesis edits have separate rights, stale previews fail, and audit is atomic',t=>{
+ const {space,projects,db,create}=fixture(t), project=create('Team example'), projectId=project.id;
+ const grant=level=>({kind:'grant',projectId,accountId,level,references:[]});
+ save(space,owner,'owner',grant('comment'));
+ const edit={kind:'edit',projectId,hypothesis:'Revised hypothesis',projectVersion:project.version};
+ assert.throws(()=>space.preview(member,accountId,edit),{message:'研究对象不存在'});
+ const comment={kind:'comment',projectId,text:'Review assumptions'};
+ const stale=space.preview(member,accountId,comment);
+ save(space,owner,'owner',grant('edit'));
+ assert.throws(()=>space.confirm(member,accountId,comment,{...stale,acknowledge:true,requestId:randomUUID()}),/版本已变化/);
+ const before=space.preview(member,accountId,edit);
+ const append=db.appendAudit;
+ db.appendAudit=()=>{throw Error('audit unavailable')};
+ assert.throws(()=>space.confirm(member,accountId,edit,{...before,acknowledge:true,requestId:randomUUID()}),/audit unavailable/);
+ db.appendAudit=append;
+ assert.equal(projects.read(projectId).hypothesis,'Test hypothesis');
+ save(space,member,accountId,comment);
+ save(space,member,accountId,edit);
+ assert.equal(projects.read(projectId).hypothesis,'Revised hypothesis');
+ assert.throws(()=>space.preview(member,accountId,edit),/版本已变化/);
+ assert.equal(space.read(member,projectId).comments[0].text,'Review assumptions');
+ assert.equal(space.read(member,projectId).comments[0].actor,null);
+ assert.doesNotMatch(JSON.stringify(db.listAudits()),/Review assumptions|Revised hypothesis/);
+});
+test('linked conclusions require separate access to the source project and every source reference',t=>{
+ const {space,projects,create}=fixture(t), source=create('Source example'), outer=create('Outer example');
+ const withEvidence=projects.link(source.id,source.version,{kind:'evidence',id:'hidden-source'});
+ const sourceLink=withEvidence.links[0];
+ const concluded=projects.conclude(source.id,withEvidence.version,{text:'Private result',linkIds:[sourceLink.linkId]});
+ const linked=projects.link(outer.id,outer.version,{kind:'project-conclusion',id:source.id,conclusionId:concluded.conclusions[0].id});
+ const outerLink=linked.links[0];
+ const grant=(projectId,level,references)=>save(space,owner,'owner',{kind:'grant',projectId,level,references,accountId});
+ const ref=link=>({linkId:link.linkId,contentHash:link.hash});
+ grant(outer.id,'view',[ref(outerLink)]);
+ assert.deepEqual(space.read(member,outer.id).references,[]);
+ grant(source.id,'view',[]);
+ assert.deepEqual(space.read(member,outer.id).references,[]);
+ grant(source.id,'view',[ref(sourceLink)]);
+ assert.equal(space.read(member,outer.id).references[0].id,source.id);
+ grant(source.id,null,[]);
+ assert.deepEqual(space.read(member,outer.id,'export').references,[]);
+});
