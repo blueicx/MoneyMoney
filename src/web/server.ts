@@ -45,6 +45,9 @@ import { createResearchProjectRouter } from './research-project-routes';
 import { ResearchCollaboratorAccounts } from '../features/research-collaboration-accounts';
 import { ResearchCollaborationSpace } from '../features/research-collaboration-space';
 import { createResearchCollaboratorRouter, createResearchCollaborationAdminRouter } from './research-collaboration-routes';
+import { OfflineResearchWorkpack } from '../features/offline-research-workpack';
+import { OfflineWorkpackSources } from '../features/offline-research-workpack-sources';
+import { createOfflineResearchWorkpackRouter } from './offline-research-workpack-routes';
 import { StrategyDefinitionStore } from '../features/strategy-definitions';
 import { createStrategyDefinitionRouter } from './strategy-definition-routes';
 import {RestrictedForwardStore} from '../features/restricted-forward';
@@ -568,15 +571,16 @@ const researchProjects=new ResearchProjectStore(stateStore,createProjectReferenc
 }));
 const researchCollaborators=new ResearchCollaboratorAccounts(stateStore);
 const privateResearchSpace=new ResearchCollaborationSpace(stateStore,researchProjects,id=>researchCollaborators.exists(id));
-app.get(['/private-research','/research-collaboration-admin'],(req,res)=>{
+app.get(['/private-research','/research-collaboration-admin','/research-offline-workpack'],(req,res)=>{
   res.setHeader('Cache-Control','private, no-store');
   res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
-  if(req.path==='/research-collaboration-admin'){
+  const page=req.path.replace(/\/$/,'').toLowerCase(), workpack=page==='/research-offline-workpack';
+  if(page==='/research-collaboration-admin'||workpack){
     let admin=false;
     try {admin=verifyLoginToken(extractAuthToken(req))?.role==='admin';}catch{}
-    if(!admin){res.redirect('/login?next=%2Fresearch-collaboration-admin');return;}
+    if(!admin){res.redirect('/login?next='+encodeURIComponent(page));return;}
   }
-  sendBuiltPage(req,res,path.join(__dirname,'public'),'private-research.html');
+  sendBuiltPage(req,res,path.join(__dirname,'public'),workpack?'offline-research-workpack.html':'private-research.html');
 });
 app.use('/api/private-research',createResearchCollaboratorRouter(researchCollaborators,privateResearchSpace));
 registerAuthRoutes(app);
@@ -599,6 +603,15 @@ app.use('/api/research/snapshot-comparisons',createSnapshotComparisonRouter({cat
 const projectReviewWorker=new ResearchProjectReviewWorker(stateStore,researchProjects,Date.now,error=>logger.warn('local project reference review failed',{reason:error instanceof Error?error.message:'本地复查失败'}));
 const telegramProjectSubscriptions=new TelegramProjectSubscriptions(stateStore,researchProjects,researchRepository,{isOwner:chat=>telegramAdminChatIds().has(chat),suppressed:chat=>!telegramInteractionBot||telegramAlertSuppressed(chat,'normal'),link:market=>buildTelegramDeepLink(process.env.PUBLIC_WEB_BASE_URL||telegramPublicBaseUrl(),{market,instrument:'',workspace:'research-lab'})});
 app.use('/api/research/projects',createResearchProjectRouter(researchProjects,()=>projectReviewWorker.status()));
+const offlineWorkpackSources=new OfflineWorkpackSources(dataLakeCatalog,id=>decisionIntelligenceStore.getEvidence(id));
+const offlineWorkpackStore=new OfflineResearchWorkpack(stateStore,{
+  readProject:id=>researchProjects.read(id),
+  key:crypto.createHmac('sha256',config.jwtSecret).update('offline-research-workpack:v1').digest(),
+  sourceState:(entry,project)=>offlineWorkpackSources.state(entry,project),
+  build:()=>{try{return JSON.parse(fs.readFileSync(path.resolve(__dirname,'..','build-info.json'),'utf8'));}catch{return {commit:'unknown',version:'unknown'};}},
+});
+app.use('/api/research/offline-workpack',createOfflineResearchWorkpackRouter({projects:researchProjects,sources:offlineWorkpackSources,store:offlineWorkpackStore,
+  readerFile:path.resolve(__dirname,'offline-research-reader.html'),adminOnly,csrfValid:verifyCsrfRequest}));
 const eventHypotheses=new EventHypothesisStore(stateStore,{project:id=>researchProjects.read(id),evidence:id=>decisionIntelligenceStore.getEvidence(id)});
 app.use('/api/research/event-hypotheses',createEventHypothesisRouter({adminOnly,csrfValid:verifyCsrfRequest,store:eventHypotheses}));
 const eventOutcomes=new EventOutcomeStore(stateStore,{project:id=>researchProjects.read(id),hypothesis:(project,id,market)=>eventHypotheses.list(project,market).records.find(row=>row.id===id)||null,study:id=>eventStudyRepository.get(id),evidence:id=>decisionIntelligenceStore.getEvidence(id),resolve:(market,instrument)=>dataLakeCatalog.resolveInstrument(market,instrument)});

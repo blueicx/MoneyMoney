@@ -24,7 +24,8 @@ test('collaboration pages and private report downloads bypass service worker nav
     caches:{open:async()=>({put:async(key)=>stored.push(key)}),match:async()=>null},
   });
   for(const endpoint of ['/private-research','/private-research.html','/research-collaboration-admin',
-    '/api/private-research/projects/project_fixture/export?format=html','/api/research/collaboration/accounts']){
+    '/api/private-research/projects/project_fixture/export?format=html','/api/research/collaboration/accounts',
+    '/research-offline-workpack','/offline-research-workpack.html','/api/research/offline-workpack/inbox']){
     let intercepted=false;
     events.fetch({request:{method:'GET',mode:'navigate',url:'https://example.test'+endpoint},respondWith:()=>{intercepted=true;}});
     assert.equal(intercepted,false,endpoint);

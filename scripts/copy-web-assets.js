@@ -294,13 +294,23 @@ for (const sourceOnlyFile of ['modules/dashboard-runtime.js', 'modules/dashboard
   fs.rmSync(path.join(target, sourceOnlyFile), { force: true });
 }
 fs.writeFileSync(path.join(target, 'index.html'), deferStockChartMarkup(html));
-const privateResearchPage = path.join(target, 'private-research.html');
-fs.writeFileSync(privateResearchPage, fs.readFileSync(privateResearchPage, 'utf8').replace(
-  /((?:src|href)=")\/(private-research\.(js|css))"/g,
-  (_match, start, file, extension) => start + emit('private-research', fs.readFileSync(path.join(source, file)), extension) + '"',
-));
+for (const page of ['private-research.html','offline-research-workpack.html']) {
+  const filePath = path.join(target, page);
+  fs.writeFileSync(filePath, fs.readFileSync(filePath, 'utf8').replace(
+    /((?:src|href)=")\/((?:private-research|offline-research-workpack(?:-crypto)?)\.(js|css))"/g,
+    (_match, start, file, extension) => start + emit(path.basename(file, '.' + extension), fs.readFileSync(path.join(source, file)), extension) + '"',
+  ));
+}
+const readPublic = name => fs.readFileSync(path.join(source,name),'utf8');
+const readerScripts = ['offline-research-workpack-crypto.js','offline-research-reader.js'].map(readPublic).join('\n');
+const readerStyles = readPublic('private-research.css') + '\npre{white-space:pre-wrap;overflow-wrap:anywhere}svg{max-height:240px;color:var(--accent)}@page{size:A4;margin:14mm}@media print{body{background:white}.no-print{display:none!important}main{margin:0;padding:0;width:100%}h2,h3{break-after:avoid}.card{border:0;padding:0;background:white}.chart-sheet,svg{break-inside:avoid}}';
+const reader = readPublic('offline-research-reader.html')
+  .replace('<!-- WORKPACK_READER_STYLE -->', () => '<style>' + readerStyles + '</style>')
+  .replace('<!-- WORKPACK_READER_SCRIPT -->', () => '<script>' + readerScripts.replace(/<\/script/gi, '<\\/script') + '</script>');
+fs.writeFileSync(path.join(target,'..','offline-research-reader.html'),reader);
+for(const name of ['offline-research-reader.html','offline-research-reader.js'])fs.rmSync(path.join(target,name),{force:true});
 fs.writeFileSync(path.join(target, 'asset-manifest.json'), JSON.stringify(manifest, null, 2));
-for (const page of ['index.html', 'login.html', 'private-research.html']) {
+for (const page of ['index.html', 'login.html', 'private-research.html','offline-research-workpack.html']) {
   const file = path.join(target, page);
   const content = fs.readFileSync(file);
   fs.writeFileSync(file + '.gz', zlib.gzipSync(content, { level: 9 }));

@@ -1,6 +1,6 @@
 (() => {
   'use strict';
-  const admin=location.pathname==='/research-collaboration-admin';
+  const admin=location.pathname.replace(/\/$/,'').toLowerCase()==='/research-collaboration-admin';
   const base=admin?'/api/research/collaboration':'/api/private-research';
   const host=document.querySelector('#space'), status=document.querySelector('#status');
   const roleNames={view:'查看',comment:'评论',edit:'编辑'}, markets={stocks:'股票',options:'期权',crypto:'虚拟币',prediction:'预测市场'};
@@ -25,9 +25,10 @@
   }
   function card(title){const node=el('section','','stack card');node.append(el('h2',title));return node;}
   async function api(path,body,headers={}){
+    const writeToken=admin?(/(?:^|;\s*)mm_csrf=([A-Za-z0-9_-]+)(?=;|$)/.exec(document.cookie)?.[1]||csrf):csrf;
     const write=body!==undefined,r=await fetch(path.startsWith('/api/')?path:base+path,{
       method:write?'POST':'GET',credentials:'same-origin',cache:'no-store',
-      ...(write?{headers:{'Content-Type':'application/json',...(csrf?{[admin?'X-CSRF-Token':'X-MM-Research-CSRF']:csrf}:{}),...headers},body:JSON.stringify(body)}:{})
+      ...(write?{headers:{'Content-Type':'application/json',...(writeToken?{[admin?'X-CSRF-Token':'X-MM-Research-CSRF']:writeToken}:{}),...headers},body:JSON.stringify(body)}:{})
     });
     const data=await r.json();
     if(!r.ok||data.success!==true){const error=new Error(data.reason||data.error||'请求未成功');error.status=r.status;throw error;}

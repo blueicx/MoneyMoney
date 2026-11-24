@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>MoneyMoney 离线研究阅读器</title>
+  <!-- WORKPACK_READER_STYLE -->
+</head>
+<body>
+  <main class="stack">
+    <header><small>MoneyMoney</small><h1>离线研究阅读器</h1></header>
+    <section class="card stack no-print">
+      <p>选择已加密的研究工作包。文件和口令只在此浏览器中处理。</p>
+      <form id="unlock" class="stack login">
+        <label for="workpack">研究工作包</label><input type="file" id="workpack" accept=".mmworkpack" required>
+        <label for="workpack-password">工作包口令</label><input id="workpack-password" type="password" maxlength="256" autocomplete="off" required>
+        <button type="submit" class="primary">解锁阅读</button>
+      </form>
+      <p id="reader-status" role="status" aria-live="polite"></p>
+    </section>
+    <section id="documents" class="stack" hidden></section>
+    <section id="notes" class="card stack no-print" hidden>
+      <h2>制作返还批注</h2>
+      <form id="add-note" class="stack">
+        <label for="entry">批注对象</label><select id="entry"></select>
+        <label for="note-text">新增批注</label><textarea id="note-text" maxlength="1500" rows="3" required></textarea>
+        <button type="submit">加入返还清单</button>
+      </form>
+      <ol id="note-list"></ol>
+      <form id="return-notes" class="stack">
+        <label for="return-password">返还文件口令（至少 12 个字节）</label><input id="return-password" type="password" maxlength="256" autocomplete="new-password" required>
+        <button type="submit" class="primary">下载加密批注</button>
+      </form>
+      <div class="row">
+        <button type="button" id="print">打印明文</button>
+        <button type="button" id="lock">锁定并清除画面</button>
+      </div>
+    </section>
+  </main>
+  <!-- WORKPACK_READER_SCRIPT -->
+</body>
+</html>

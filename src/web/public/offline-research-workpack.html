@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>离线研究工作包 · MoneyMoney</title>
+  <link rel="stylesheet" href="/private-research.css">
+  <script src="/offline-research-workpack-crypto.js" defer></script>
+  <script src="/offline-research-workpack.js" defer></script>
+</head>
+<body>
+  <main class="stack">
+    <header class="row masthead">
+      <div><small>MoneyMoney</small><h1>离线研究工作包</h1></div>
+      <div class="row">
+        <a href="/">返回工作台</a>
+        <label class="row"><span id="theme-title">主题</span><select id="pack-theme" aria-labelledby="theme-title"><option value="light">浅色</option><option value="dark">深色</option><option value="money">金色</option></select></label>
+      </div>
+    </header>
+    <p id="status" role="status" aria-live="polite">正在读取管理员会话…</p>
+    <div class="grid" id="workpack-ui" hidden>
+      <div class="stack">
+        <section class="card stack">
+          <h2>离线使用</h2>
+          <p>把阅读器和加密工作包下载到设备。断网后打开阅读器，选择工作包并输入口令。</p>
+          <button type="button" id="save-reader">下载离线阅读器</button>
+        </section>
+        <section class="card stack">
+          <h2>导回批注</h2>
+          <form id="notes-import" class="stack">
+            <label for="notes-file">加密批注文件</label><input id="notes-file" type="file" accept=".mmnotes" required>
+            <label for="notes-password">批注文件口令</label><input id="notes-password" type="password" maxlength="256" autocomplete="off" required>
+            <button class="primary" type="submit">解密并预览导入</button>
+          </form>
+          <div id="preview" class="stack" hidden></div>
+        </section>
+      </div>
+      <div class="stack">
+        <section class="card stack">
+          <h2>导出研究工作包</h2>
+          <p>只包含明确选择的项目资料。口令留在当前浏览器，无法找回。</p>
+          <label for="pack-market">市场</label><select id="pack-market"><option value="stocks">股票</option><option value="options">期权</option><option value="crypto">虚拟币</option><option value="prediction">预测市场</option></select>
+          <label for="pack-project">研究项目</label><select id="pack-project"></select>
+          <form id="pack-export" class="stack" hidden>
+            <div id="choices" class="stack"></div>
+            <label for="pack-password">工作包口令（至少 12 个字节）</label><input id="pack-password" type="password" maxlength="256" autocomplete="new-password" required>
+            <button class="primary" type="submit">加密并下载工作包</button>
+          </form>
+        </section>
+        <section id="inbox" class="card stack" hidden><h2>已导入批注</h2><div id="import-list" class="stack"></div></section>
+      </div>
+    </div>
+  </main>
+</body>
+</html>

@@ -1,0 +1,70 @@
+const test=require('node:test'),assert=require('node:assert/strict'),path=require('node:path'),{randomBytes,randomUUID}=require('node:crypto');
+require('ts-node/register/transpile-only');
+const {SQLiteStateStore}=require('../src/storage/sqlite-state');
+const {ResearchProjectStore}=require('../src/features/research-projects');
+const {OfflineResearchWorkpack}=require('../src/features/offline-research-workpack');
+const actor='test-owner';
+function fixture(t,sourceState){
+ const dir=process.env.MONEYMONEY_DATA_DIR, db=new SQLiteStateStore(path.join(dir,randomUUID()+'.sqlite'),dir);
+ t.after(()=>db.close());
+ const projects=new ResearchProjectStore(db,()=>null), pivot={now:Date.UTC(2026,10,24)};
+ const p=projects.create({market:'stocks',title:'Private',question:'Market question',hypothesis:'Frozen hypothesis',counterEvidence:'Counterevidence',acceptance:'Review'});
+ const key=randomBytes(32);
+ const open=()=>new OfflineResearchWorkpack(db,{readProject:id=>projects.read(id),key,sourceState,build:()=>({commit:'a'.repeat(40),version:'1.0.0'}),now:()=>pivot.now});
+ return {db,projects,pivot,p,open,service:open()};
+}
+const file=bundle=>({manifest:bundle.manifest,signature:bundle.signature,annotations:[{id:randomUUID(),entryId:'project',text:'带回批注'}]});
+const confirm=(service,input,preview,extra={})=>service.confirm(input,actor,{...preview,...extra,requestId:extra.requestId||randomUUID(),acknowledge:true});
+test('signed manifest authenticates the exported project version; annotations are append-only and retry across restart',t=>{
+ const {service,p,projects,open}=fixture(t), pack=service.pack(p,[]);
+ assert.equal(pack.manifest.project.version,p.version);
+ assert.equal(pack.documents[0].entryId,'project');
+ assert.equal(pack.documents[0].body.hypothesis,'Frozen hypothesis');
+ const annotation=file(pack), preview=service.preview(annotation,actor);
+ assert.deepEqual(preview.conflicts,[]);
+ const requestId=randomUUID(), result=confirm(service,annotation,preview,{requestId});
+ assert.equal(result.added,1);
+ assert.deepEqual(confirm(open(),annotation,preview,{requestId}),result);
+ assert.equal(projects.read(p.id).version,p.version);
+ assert.equal(service.list(p.id,p.market)[0].annotations[0].text,'带回批注');
+ assert.equal(service.preview(annotation,actor).duplicates,1);
+ assert.throws(()=>service.preview({...annotation,annotations:[{...annotation.annotations[0],text:'替换原批注'}]},actor),/批注.*冲突/);
+});
+test('detects changed project, rejects unauthenticated manifest and path-shaped entry IDs, and requires conflict acknowledgment',t=>{
+ const {service,p,projects}=fixture(t), pack=service.pack(p,[]), annotation=file(pack);
+ assert.throws(()=>service.preview({...annotation,manifest:{...annotation.manifest,project:{...annotation.manifest.project,version:99}}},actor),/签名/);
+ assert.throws(()=>service.preview({...annotation,annotations:[{...annotation.annotations[0],entryId:'../outside'}]},actor),/批注/);
+ const stale=service.preview(annotation,actor);
+ projects.reviseHypothesis(p.id,p.version,'A new version');
+ assert.throws(()=>confirm(service,annotation,stale),/版本已变化/);
+ const current=service.preview(annotation,actor);
+ assert.deepEqual(current.conflicts,['project-version-changed']);
+ assert.throws(()=>confirm(service,annotation,current),/确认.*冲突/);
+ assert.equal(confirm(service,annotation,current,{acceptConflicts:true}).added,1);
+ assert.equal(projects.read(p.id).hypothesis,'A new version');
+});
+test('import does not accept fabricated documents and rolls back on an audit failure',t=>{
+ const {service,p,db}=fixture(t), pack=service.pack(p,[]), annotation=file(pack);
+ assert.throws(()=>service.preview({...annotation,documents:pack.documents},actor),/批注文件/);
+ const preview=service.preview(annotation,actor), original=db.appendAudit;
+ db.appendAudit=()=>{throw Error('fixture audit failure')};
+ assert.throws(()=>confirm(service,annotation,preview),/fixture audit failure/);
+ db.appendAudit=original;
+ assert.deepEqual(service.list(p.id,p.market),[]);
+ assert.equal(confirm(service,annotation,preview).added,1);
+});
+test('rechecks fixed sources at confirmation and reuses the result for a chart from the same snapshot',t=>{
+ let sourceStatus='matches', checks=0;
+ const {service,p}=fixture(t,()=>{checks++;return sourceStatus;});
+ const source={label:'fixed series',sourceId:'snapshot_fixture',sourceHash:'b'.repeat(64),body:{coverage:'partial'}};
+ const pack=service.pack(p,[{...source,entryId:'snapshot-1',kind:'snapshot'},{...source,entryId:'chart-1',kind:'chart'}]);
+ const annotation=file(pack), stable=service.preview(annotation,actor);
+ assert.equal(checks,1);
+ assert.deepEqual(stable.conflicts,[]);
+ sourceStatus='unknown';
+ assert.throws(()=>confirm(service,annotation,stable),/版本已变化/);
+ const fresh=service.preview(annotation,actor);
+ assert.deepEqual(fresh.conflicts,['snapshot-1:unknown','chart-1:unknown']);
+ assert.equal(confirm(service,annotation,fresh,{acceptConflicts:true}).added,1);
+ assert.equal(checks,4);
+});
