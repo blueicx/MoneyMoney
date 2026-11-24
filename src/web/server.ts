@@ -48,6 +48,9 @@ import { createResearchCollaboratorRouter, createResearchCollaborationAdminRoute
 import { OfflineResearchWorkpack } from '../features/offline-research-workpack';
 import { OfflineWorkpackSources } from '../features/offline-research-workpack-sources';
 import { createOfflineResearchWorkpackRouter } from './offline-research-workpack-routes';
+import { CustomIndicatorStore } from '../features/custom-indicator-store';
+import { CustomIndicatorHistory } from '../features/custom-indicator-history';
+import { createCustomIndicatorRouter } from './custom-indicator-routes';
 import { StrategyDefinitionStore } from '../features/strategy-definitions';
 import { createStrategyDefinitionRouter } from './strategy-definition-routes';
 import {RestrictedForwardStore} from '../features/restricted-forward';
@@ -571,16 +574,17 @@ const researchProjects=new ResearchProjectStore(stateStore,createProjectReferenc
 }));
 const researchCollaborators=new ResearchCollaboratorAccounts(stateStore);
 const privateResearchSpace=new ResearchCollaborationSpace(stateStore,researchProjects,id=>researchCollaborators.exists(id));
-app.get(['/private-research','/research-collaboration-admin','/research-offline-workpack'],(req,res)=>{
+app.get(['/private-research','/research-collaboration-admin','/research-offline-workpack','/research-custom-indicators'],(req,res)=>{
   res.setHeader('Cache-Control','private, no-store');
   res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
-  const page=req.path.replace(/\/$/,'').toLowerCase(), workpack=page==='/research-offline-workpack';
-  if(page==='/research-collaboration-admin'||workpack){
+  const page=req.path.replace(/\/$/,'').toLowerCase();
+  if(page!=='/private-research'){
     let admin=false;
     try {admin=verifyLoginToken(extractAuthToken(req))?.role==='admin';}catch{}
     if(!admin){res.redirect('/login?next='+encodeURIComponent(page));return;}
   }
-  sendBuiltPage(req,res,path.join(__dirname,'public'),workpack?'offline-research-workpack.html':'private-research.html');
+  sendBuiltPage(req,res,path.join(__dirname,'public'),page==='/research-custom-indicators'?'custom-indicators.html':
+    page==='/research-offline-workpack'?'offline-research-workpack.html':'private-research.html');
 });
 app.use('/api/private-research',createResearchCollaboratorRouter(researchCollaborators,privateResearchSpace));
 registerAuthRoutes(app);
@@ -612,6 +616,9 @@ const offlineWorkpackStore=new OfflineResearchWorkpack(stateStore,{
 });
 app.use('/api/research/offline-workpack',createOfflineResearchWorkpackRouter({projects:researchProjects,sources:offlineWorkpackSources,store:offlineWorkpackStore,
   readerFile:path.resolve(__dirname,'offline-research-reader.html'),adminOnly,csrfValid:verifyCsrfRequest}));
+const customIndicators=new CustomIndicatorStore(stateStore,(id,market)=>dataLakeCatalog.resolveInstrument(market,id)?.id===id);
+app.use('/api/research/custom-indicators',createCustomIndicatorRouter({store:customIndicators,
+  history:new CustomIndicatorHistory(dataLakeCatalog,customIndicators),adminOnly,csrfValid:verifyCsrfRequest}));
 const eventHypotheses=new EventHypothesisStore(stateStore,{project:id=>researchProjects.read(id),evidence:id=>decisionIntelligenceStore.getEvidence(id)});
 app.use('/api/research/event-hypotheses',createEventHypothesisRouter({adminOnly,csrfValid:verifyCsrfRequest,store:eventHypotheses}));
 const eventOutcomes=new EventOutcomeStore(stateStore,{project:id=>researchProjects.read(id),hypothesis:(project,id,market)=>eventHypotheses.list(project,market).records.find(row=>row.id===id)||null,study:id=>eventStudyRepository.get(id),evidence:id=>decisionIntelligenceStore.getEvidence(id),resolve:(market,instrument)=>dataLakeCatalog.resolveInstrument(market,instrument)});

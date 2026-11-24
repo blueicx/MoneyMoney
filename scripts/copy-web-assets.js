@@ -294,10 +294,10 @@ for (const sourceOnlyFile of ['modules/dashboard-runtime.js', 'modules/dashboard
   fs.rmSync(path.join(target, sourceOnlyFile), { force: true });
 }
 fs.writeFileSync(path.join(target, 'index.html'), deferStockChartMarkup(html));
-for (const page of ['private-research.html','offline-research-workpack.html']) {
+for (const page of ['private-research.html','offline-research-workpack.html','custom-indicators.html']) {
   const filePath = path.join(target, page);
   fs.writeFileSync(filePath, fs.readFileSync(filePath, 'utf8').replace(
-    /((?:src|href)=")\/((?:private-research|offline-research-workpack(?:-crypto)?)\.(js|css))"/g,
+    /((?:src|href)=")\/((?:private-research|offline-research-workpack(?:-crypto)?|custom-indicators)\.(js|css))"/g,
     (_match, start, file, extension) => start + emit(path.basename(file, '.' + extension), fs.readFileSync(path.join(source, file)), extension) + '"',
   ));
 }
@@ -310,7 +310,7 @@ const reader = readPublic('offline-research-reader.html')
 fs.writeFileSync(path.join(target,'..','offline-research-reader.html'),reader);
 for(const name of ['offline-research-reader.html','offline-research-reader.js'])fs.rmSync(path.join(target,name),{force:true});
 fs.writeFileSync(path.join(target, 'asset-manifest.json'), JSON.stringify(manifest, null, 2));
-for (const page of ['index.html', 'login.html', 'private-research.html','offline-research-workpack.html']) {
+for (const page of ['index.html', 'login.html', 'private-research.html','offline-research-workpack.html','custom-indicators.html']) {
   const file = path.join(target, page);
   const content = fs.readFileSync(file);
   fs.writeFileSync(file + '.gz', zlib.gzipSync(content, { level: 9 }));

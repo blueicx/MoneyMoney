@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+ <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">
+ <title>自定义指标 · MoneyMoney</title>
+ <link rel="stylesheet" href="/private-research.css"><script src="/custom-indicators.js" defer></script>
+</head><body><main class="stack">
+ <header class="row masthead"><div><small>MoneyMoney</small><h1>自定义指标</h1></div>
+ <div class="row"><a href="/">返回工作台</a><label class="row"><span id="theme-label">主题</span><select id="indicator-theme" aria-labelledby="theme-label"><option value="light">浅色</option><option value="dark">深色</option><option value="money">金色</option></select></label></div></header>
+ <p id="status" role="status" aria-live="polite">正在读取管理员会话…</p>
+ <div class="grid" id="indicator-workspace" hidden>
+  <div class="stack">
+   <section class="card stack"><h2>市场与数据配置</h2>
+    <label for="indicator-market">研究市场</label><select id="indicator-market"><option value="stocks">股票</option><option value="options">期权</option><option value="crypto">虚拟币</option><option value="prediction">预测市场</option></select>
+    <label for="adapter-version">历史数据适配器</label><select id="adapter-version"></select>
+    <details><summary>配置保存快照适配器</summary>
+     <form id="adapter-form" class="stack">
+      <p>只读取本地已保存 K 线。可限制可选标的和周期。</p>
+      <label for="adapter-id">适配器标识</label><input id="adapter-id" maxlength="50" pattern="[a-z0-9][a-z0-9\-]{2,49}" required>
+      <label for="adapter-name">适配器名称</label><input id="adapter-name" maxlength="100" required>
+      <label for="adapter-instrument">规范标的 ID（可留空）</label><input id="adapter-instrument" maxlength="200" placeholder="stock:us:AAPL">
+      <label for="adapter-frames">周期（逗号分隔）</label><input id="adapter-frames" value="1d" maxlength="60" required>
+      <button type="submit">预览保存适配器</button>
+     </form>
+    </details>
+   </section>
+   <section class="card stack"><h2>指标版本</h2>
+    <label for="chosen-version">指标来源</label><select id="chosen-version"></select>
+    <details><summary>保存新的指标版本</summary>
+     <form id="version-form" class="stack">
+      <label for="indicator-id">指标标识</label><input id="indicator-id" maxlength="50" pattern="[a-z0-9][a-z0-9\-]{2,49}" required>
+      <label for="indicator-name">指标名称</label><input id="indicator-name" maxlength="100" required>
+      <button type="submit">预览保存当前算式</button>
+     </form>
+    </details>
+    <div id="history-summary"></div>
+   </section>
+  </div>
+  <div class="stack">
+   <section class="card stack"><h2>历史预览</h2>
+    <form id="indicator-preview" class="stack">
+     <label for="indicator-formula">受限算式</label><textarea id="indicator-formula" maxlength="400" rows="3">close - sma(close, 20)</textarea>
+     <details><summary>算式和单位</summary><p>支持 open、high、low、close、volume，四则运算和 lag、sma、returns。窗口只读过去 1–240 行。加减须同单位，比例用小数显示，分母为零显示未知。</p></details>
+     <div class="row"><button type="button" id="check-formula">检查算式与单位</button></div>
+     <label for="indicator-snapshot">已保存快照</label><select id="indicator-snapshot"></select>
+     <label for="indicator-count">最多读取行数</label><input id="indicator-count" type="number" min="1" max="5000" value="300" required>
+     <button type="submit" class="primary">计算历史预览</button>
+    </form>
+   </section>
+   <section id="indicator-result" class="card stack" hidden></section>
+  </div>
+ </div>
+</main></body></html>
