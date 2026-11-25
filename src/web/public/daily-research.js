@@ -4,6 +4,10 @@
  const apiRoot='/api/research/desk', kindTitle={support:'成立条件',invalidate:'失效条件'};
  const statusTitle={observed:'已观察到',not_observed:'已有明确对照，未观察到',unknown:'未知',needs_review:'证据变化，需复查'};
  const summaryTitle={unknown:'尚不能判断',invalidation_observed:'已记录失效条件',conditions_observed:'当前已选条件均已人工检查'};
+ const phaseTitle={planned:'计划中',past_unconfirmed:'计划时间已过，结果未确认',source_reported:'来源已提供结果',schedule_unknown:'计划时间未知'};
+ const calendarStep={verify_schedule:'核实计划时间和来源',freeze_hypothesis:'固定事件前假设及证据',
+  review_simulated_exposure:'检查模拟敞口与费用口径',confirm_occurrence:'先核实是否发生及是否修订',
+  compare_frozen_hypothesis:'有结果证据后对照已冻结假设',record_follow_up:'记录样本覆盖与后续待办'};
  let busy=false, csrf='', selected=null, latest=null, view=null, pending=null;
  const el=(tag,text,css)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=String(text);if(css)n.className=css;return n;};
  const option=(value,title)=>{const n=el('option',title);n.value=value;return n;};
@@ -152,7 +156,46 @@
  async function refreshDaily(){
   const data=await api('/daily?'+scopeQuery());renderDesk(data);
  }
+ const calendar=get('calendar'), calendarAccount=get('desk-calendar-account'), calendarRows=get('desk-calendar-rows');
+ function responseDate(value){
+  return value?new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',dateStyle:'short',timeStyle:'short'}).format(new Date(value))+' 上海时间':'未知';
+ }
+ function renderCalendar(data){
+  calendarRows.replaceChildren();
+  if(!data.calendar){
+   calendarRows.append(el('p','没有可用的已保存日历。这里的空白不能说明没有事件。','muted'));return;
+  }
+  calendarRows.append(el('p','保存窗口 '+data.calendar.startDate+' 至 '+data.calendar.endDate+'（不含末日） · 保存于 '+responseDate(data.calendar.fetchedAt),'muted'));
+  if(data.watchlist.status!=='available')calendarRows.append(el('p','自选暂不可核验，相关匹配未知。','muted'));
+  if(data.simulation.status==='available')calendarRows.append(el('p','模拟账本 '+data.simulation.accountId+' · v'+data.simulation.revision,'muted'));
+  if(data.simulation.status==='unavailable')calendarRows.append(el('p','指定模拟账本不可核验，持仓匹配未知。','muted'));
+  if(data.simulation.status==='not_selected')calendarRows.append(el('p','未指定模拟账户，仅显示自选匹配。','muted'));
+  if(!data.rows.length){
+   calendarRows.append(el('p',data.status==='partial'?'已读取的资料中没有匹配；缺失部分未知。':'已保存窗口内没有匹配。','muted'));return;
+  }
+  if(data.rows.length<data.count)calendarRows.append(el('small','显示 '+data.rows.length+' / '+data.count+' 条匹配'));
+  cleanList(calendarRows,data.rows,row=>{
+   const li=el('li',undefined,'stack'), checks=el('details');
+   const matches=[row.watchlist?'自选':null,row.simulation?'模拟持仓':null].filter(Boolean).join('、');
+   li.append(el('b',row.title+' · '+matches),el('small',(phaseTitle[row.phase]||'未知')+' · 预计 '+responseDate(row.scheduledAt)));
+   li.append(el('small','来源 '+(row.source||'未知')+' · 抓取 '+responseDate(row.retrievedAt)+(row.actual===null?'':' · 来源结果 '+row.actual)));
+   checks.append(el('summary','查看人工检查事项'));
+   cleanList(checks,row.reviewSteps,step=>el('li',calendarStep[step]||'查看原始来源'));
+   const research=el('a','打开标的研究实验室');research.href='/?'+new URLSearchParams({market:'stocks',workspace:'research-lab',instrument:'stock:us:'+row.symbol});checks.append(research);
+   li.append(checks);return li;
+  });
+ }
+ calendarAccount.addEventListener('input',()=>calendarRows.replaceChildren());
+ get('desk-calendar-form').addEventListener('submit',work(async()=>{
+  if(market.value!=='stocks')return;
+  calendarRows.replaceChildren();
+  const params=new URLSearchParams(), account=calendarAccount.value.trim();
+  if(account)params.set('account',account);
+  renderCalendar(await api('/calendar-review?'+params));
+ }));
  async function load(){
+  calendar.hidden=market.value!=='stocks';
+  if(calendar.hidden){calendarRows.replaceChildren();calendarAccount.value='';}
   const prior=project.value, list=await api('/api/research/projects?'+scopeQuery());
   project.replaceChildren(option('','请选择项目'),...list.map(row=>option(row.id,row.title)));
   if(list.some(row=>row.id===prior))project.value=prior;
@@ -161,6 +204,7 @@
  market.addEventListener('change',work(load));
  project.addEventListener('change',work(()=>loadThesis()));
  get('desk-refresh').addEventListener('click',work(load));
+ if(location.hash==='#calendar')calendar.open=true;
  async function start(){
   const session=await api('/api/auth/status');
   if(!session.loggedIn||session.role!=='admin'){location.href='/login?next=%2Fresearch-daily';return;}

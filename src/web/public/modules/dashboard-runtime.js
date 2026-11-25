@@ -1736,11 +1736,13 @@ function beijingTime(value) {
     timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hour12: false
   }).format(new Date(value));
 }
-function eventCountdown(dateValue) {
-  const diff = new Date(dateValue).getTime() - Date.now();
-  if (diff < 0) return '已公布';
+function eventCountdown(event) {
+  if (event.phase === 'source_reported') return '来源已提供结果';
+  const diff = Date.parse(event.scheduledAt ?? event.date) - Date.now();
+  if (!Number.isFinite(diff)) return '计划时间未知';
+  if (diff <= 0) return '计划时间已过 · 结果未确认';
   const minutes = Math.floor(diff / 60000);
-  if (minutes < 1) return '即将公布';
+  if (minutes < 1) return '接近计划时间';
   if (minutes < 60) return `${minutes} 分钟后`;
   const hours = Math.floor(minutes / 60);
   if (hours < 48) return `${hours} 小时后`;
@@ -1804,10 +1806,10 @@ function renderEventCalendar(data) {
             ${item.detailZh && item.detailNote && item.detailZh !== item.detailNote ? `<span class="event-original">原文：${safeNewsText(item.detailNote)}</span>` : ''}
           </div>
           <div style="font-size:11px;color:var(--text-secondary);">
-            ${item.forecast ? `预期 ${safeNewsText(item.forecast)} · ` : ''}${item.previous ? `前值 ${safeNewsText(item.previous)} · ` : ''}${item.actual ? `公布 ${safeNewsText(item.actual)}` : ''}
+            ${item.forecast ? `预期 ${safeNewsText(item.forecast)} · ` : ''}${item.previous ? `前值 ${safeNewsText(item.previous)} · ` : ''}${item.phase === 'source_reported' ? `来源结果 ${safeNewsText(item.actual)}` : ''}
           </div>
         </div>
-        <span class="briefing-chip">${eventCountdown(item.date)}</span>
+        <span class="briefing-chip">${eventCountdown(item)}</span>
       </div>`;
   }
   html += '</div></div>';

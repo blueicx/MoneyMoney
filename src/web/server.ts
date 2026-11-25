@@ -245,7 +245,8 @@ import { getBitcoinOnchainRadar } from '../features/bitcoin-onchain';
 import { getEconomicIndicators } from '../features/economic-indicators';
 import { getTreasuryYields } from '../features/treasury-yields';
 import { getEarningsCalendar } from '../features/earnings-calendar';
-import { getUpcomingEventCalendar } from '../features/event-calendar';
+import { getUpcomingEventCalendar, readSavedUpcomingEventCalendar } from '../features/event-calendar';
+import { buildCalendarReview, calendarEventPhase } from '../features/event-calendar-review';
 import {
   decideEventReminder,
   type EventReminderThreshold,
@@ -724,6 +725,13 @@ const savedReviewAdapters=createSavedReviewAdapters(reviewQueue,{
 });
 app.use('/api/research/review-queue',createReviewQueueRouter(reviewQueue,market=>savedReviewAdapters.candidates(market as MarketId),reviewLifecycle));
 app.use('/api/research/desk',createResearchThesisRouter({thesis:researchTheses,adminOnly,csrfValid:verifyCsrfRequest,
+  calendarReview:async accountId=>buildCalendarReview(await readSavedUpcomingEventCalendar(),Date.now(),{
+    watchlist:()=>{
+      if(!stateStore.health.ok)throw Error('自选来源不可用');
+      return unifiedAlertStore.listWatchlist();
+    },
+    ...(accountId?{simulation:()=>simulationReplayJournal.get(accountId)}:{}),
+  }),
   desk:market=>dailyResearchDesk(market,Date.now(),{
     projects:scope=>researchProjects.list(scope),
     theses:(scope,id)=>{const r=researchTheses.read(scope,id);return r.thesis?{version:r.thesis.version,
@@ -4670,7 +4678,8 @@ app.get('/api/events/calendar', async (req, res) => {
     const scope = requestedMarketScope(req.query.scope);
     if (scope && !['overview', 'stocks', 'options'].includes(scope)) return res.json({ success: true, data: { events: [], count: 0 } });
     const result = await getUpcomingEventCalendar(Number(req.query.days) || 7, req.query.refresh === '1');
-    res.json({ success: true, data: result });
+    const now=Date.now();
+    res.json({ success: true, data: {...result,events:result.events.map(event=>({...event,phase:calendarEventPhase(event,now)}))} });
   } catch (e: any) {
     res.json({ success: false, error: e.message || '未来事件日历暂时不可用' });
   }

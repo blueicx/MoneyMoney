@@ -4,12 +4,15 @@ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'mm-daily-research-')),repo=path.
 process.env.MONEYMONEY_DATA_DIR=dir;
 require('../tests/helpers/offline-drill-guard.cjs');
 const market='stocks',instrument='stock:us:AAPL',studyId='isolated-daily-study',evId='ev_daily_desk_fixture';
+const calendarCache=path.join(dir,'upcoming-events.cache.json');
 function fixture(){
  const {stateStore}=require('../dist/storage/sqlite-state'),{ResearchProjectStore}=require('../dist/features/research-projects');
  const {createEvidenceSnapshot,verifyEvidenceSnapshotHash}=require('../dist/features/decision-intelligence');
  const {decisionIntelligenceStore}=require('../dist/features/decision-intelligence-store');
  const {createProjectReferenceResolver}=require('../dist/features/research-project-references');
  const {EventStudyRepository}=require('../dist/features/event-study');
+ const {SimulationAccountStore}=require('../dist/features/simulation-account-store');
+ const {UnifiedAlertStore}=require('../dist/features/unified-alerts');
  const {dataLakeCatalog:catalog}=require('../dist/storage/data-lake');
  catalog.registerInstrument({type:'stock',venue:'us',symbol:'AAPL'});
  const at='2026-01-01T00:00:00.000Z';
@@ -21,6 +24,14 @@ function fixture(){
  let project=store.create({market,title:'论点复核示例',question:'已有证据支持？',hypothesis:'原项目假设',counterEvidence:'变化迹象',acceptance:'人工复查'});
  project=store.link(project.id,project.version,{kind:'evidence',id:snapshot.id});
  new EventStudyRepository(stateStore).save({id:studyId,market,instrument,eventAt:at,title:'今天保存的事件研究',postEventSampleSize:0});
+ new UnifiedAlertStore().addWatchlist(instrument);
+ const accounts=new SimulationAccountStore(stateStore),account={accountId:'desk-sim',currency:'USD',initialCash:'1000',maxOrderAmount:'200',maxPositionAmount:'500'};
+ const proof=accounts.preview(account);
+ accounts.confirm(account,proof.contentHash,proof.revision,'desk-calendar-account',true,proof.confirmationToken,proof.expiresAt,'desk-fixture');
+ const fetchedAt=new Date().toISOString(),scheduledAt=new Date(Date.now()-60000).toISOString();
+ fs.writeFileSync(calendarCache,JSON.stringify({fetchedAt,startDate:scheduledAt.slice(0,10),endDate:new Date(Date.now()+7*86400000).toISOString().slice(0,10),
+  events:[{id:'desk-calendar-aapl',title:'AAPL 测试财报',symbol:'AAPL',country:'US',category:'earnings',source:'隔离日历',
+   scheduledAt,date:scheduledAt,retrievedAt:fetchedAt,actual:null}]}));
  stateStore.close();catalog.close();return project;
 }
 async function port(){
@@ -97,6 +108,27 @@ async function main(){
   assert.equal((await data(page.request.get(endpoint+'?market=stocks'))).conditions[0].assessment,null);
   await page.getByLabel('论点历史').selectOption('1');
   await page.getByText('从固定例子观察到变化',{exact:true}).waitFor();
+  const calendarBytes=fs.readFileSync(calendarCache);
+  const contextUrl=base+root+'/calendar-review';
+  const publicScope=await page.request.get(contextUrl+'?market=crypto');assert.equal(publicScope.status(),400);
+  const context=await page.request.get(contextUrl+'?account=desk-sim');
+  assert.match(context.headers()['cache-control'],/private, no-store/);
+  const contextData=await data(context);
+  assert.equal(contextData.simulation.revision,0);assert.deepEqual(contextData.rows.map(row=>row.id),['desk-calendar-aapl']);
+  assert.equal(contextData.rows[0].phase,'past_unconfirmed');
+  await page.getByText('自选与模拟持仓事件日历',{exact:true}).click();
+  const accountField=page.getByLabel('模拟账户编号（可选）');
+  await accountField.fill('not-found');
+  await page.getByRole('button',{name:'读取日历关联'}).click();
+  await page.getByText('指定模拟账本不可核验，持仓匹配未知。',{exact:true}).waitFor();
+  await accountField.fill('desk-sim');
+  await page.getByRole('button',{name:'读取日历关联'}).click();
+  await page.getByText('模拟账本 desk-sim · v0',{exact:true}).waitFor();
+  await page.getByText('AAPL 测试财报 · 自选',{exact:true}).waitFor();
+  await page.getByText('计划时间已过，结果未确认',{exact:false}).waitFor();
+  await page.setViewportSize({width:390,height:850});
+  await page.getByText('查看人工检查事项',{exact:true}).tap();
+  await page.getByText('先核实是否发生及是否修订',{exact:true}).waitFor();
   for(const theme of ['light','dark','money'])for(const width of [375,390,1003,1440]){
    await page.setViewportSize({width,height:850});await page.getByLabel('主题').selectOption(theme);
    assert.equal(await page.evaluate(()=>document.documentElement.dataset.theme),theme);
@@ -105,10 +137,12 @@ async function main(){
   }
   const guest=await browser.newContext();await guest.request.post(base+'/api/auth/guest');
   assert.equal((await guest.request.get(base+root+'/daily?market=stocks')).status(),403);
+  assert.equal((await guest.request.get(contextUrl+'?account=desk-sim')).status(),403);
+  assert.deepEqual(fs.readFileSync(calendarCache),calendarBytes);
   assert.deepEqual(await data(page.request.get(base+'/api/paper/ledger')),before);
   assert.deepEqual(errors,[]);
   console.log(JSON.stringify({ok:true,isolated:true,appendOnly:true,preservedOldAssessments:true,revisionGraph:true,shanghaiDay:true,guestDenied:true,csrf:true,
-    threeThemes:true,widths:[375,390,1003,1440],artifacts:dir}));
+    calendarContext:true,calendarUnchanged:true,threeThemes:true,widths:[375,390,1003,1440],artifacts:dir}));
  }catch(error){await page?.screenshot({path:path.join(dir,'failure.png')}).catch(()=>{});console.error('Isolated artifacts: '+dir);throw error;}
  finally{await browser?.close();if(child&&child.exitCode===null&&child.signalCode===null){const closed=new Promise(resolve=>child.once('exit',resolve));child.kill();await closed;}fs.closeSync(output);}
 }

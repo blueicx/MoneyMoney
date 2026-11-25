@@ -625,6 +625,26 @@ async function fetchUpcomingEventCalendar(days: number): Promise<UpcomingEventCa
   return { ...result, sourceStatus, sourceReasons };
 }
 
+/** Private research reads only the last published local document. */
+export async function readSavedUpcomingEventCalendar(): Promise<UpcomingEventCalendar | null> {
+  try {
+    const file = await fs.promises.open(DISK_CACHE, 'r');
+    try {
+      const stat = await file.stat();
+      if (!stat.isFile() || stat.size < 2 || stat.size > 1024 * 1024) return null;
+      const contents = Buffer.alloc(stat.size);
+      const {bytesRead} = await file.read(contents, 0, stat.size, 0);
+      if (bytesRead !== stat.size) return null;
+      const value = JSON.parse(contents.toString('utf8')) as UpcomingEventCalendar | null;
+      return value && Array.isArray(value.events) ? value : null;
+    } finally {
+      await file.close();
+    }
+  } catch {
+    return null;
+  }
+}
+
 export async function getUpcomingEventCalendar(requestedDays?: number, force = false): Promise<UpcomingEventCalendar> {
   const days = Math.min(30, Math.max(1, Number(requestedDays) || 7));
   const startDate = isoDate(new Date());

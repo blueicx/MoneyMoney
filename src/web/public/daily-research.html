@@ -9,7 +9,18 @@
 <div id="desk" class="stack" hidden>
  <div class="card row"><label for="desk-market">市场</label><select id="desk-market"><option value="stocks">股票</option><option value="options">期权</option><option value="crypto">虚拟币</option><option value="prediction">预测市场</option></select><button id="desk-refresh" type="button">刷新保存记录</button><span id="desk-day"></span></div>
  <div class="grid">
-  <aside id="desk-summary" class="stack" aria-label="当日概览"></aside>
+  <aside class="stack" aria-label="当日概览">
+   <div id="desk-summary" class="stack"></div>
+   <details class="card stack" id="calendar"><summary>自选与模拟持仓事件日历</summary>
+    <form id="desk-calendar-form" class="stack">
+     <p class="muted">只从保存的美股财报日历匹配自选和指定模拟账户。日历可能不完整，计划时间为估计。</p>
+     <label for="desk-calendar-account">模拟账户编号（可选）</label>
+     <input id="desk-calendar-account" maxlength="64" pattern="[a-zA-Z0-9_\-]{1,64}" autocomplete="off">
+     <button type="submit">读取日历关联</button>
+    </form>
+    <div id="desk-calendar-rows" class="stack" aria-live="polite"></div>
+   </details>
+  </aside>
   <section class="card stack"><h2>投资论点</h2><label for="desk-project">研究项目</label><select id="desk-project"></select><div id="thesis" class="stack"></div></section>
  </div>
 </div>

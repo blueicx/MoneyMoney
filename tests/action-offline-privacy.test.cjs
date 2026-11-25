@@ -27,7 +27,7 @@ test('collaboration pages and private report downloads bypass service worker nav
     '/api/private-research/projects/project_fixture/export?format=html','/api/research/collaboration/accounts',
     '/research-offline-workpack','/offline-research-workpack.html','/api/research/offline-workpack/inbox',
     '/research-custom-indicators','/custom-indicators.html','/api/research/custom-indicators/versions',
-    '/research-daily','/daily-research.html','/api/research/desk/daily']){
+    '/research-daily','/daily-research.html','/api/research/desk/daily','/api/research/desk/calendar-review']){
     let intercepted=false;
     events.fetch({request:{method:'GET',mode:'navigate',url:'https://example.test'+endpoint},respondWith:()=>{intercepted=true;}});
     assert.equal(intercepted,false,endpoint);

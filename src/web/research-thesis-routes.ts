@@ -2,6 +2,7 @@ import express from 'express';
 import {MARKET_IDS,type MarketId} from '../features/research-contracts';
 import type {ResearchThesisStore} from '../features/research-thesis-store';
 import type {dailyResearchDesk} from '../features/daily-research-desk';
+import type {buildCalendarReview} from '../features/event-calendar-review';
 import type {AuthPayload} from './auth';
 type Request=express.Request&{user?:AuthPayload};
 type Response=express.Response;
@@ -13,6 +14,7 @@ function market(value:unknown):MarketId{
  return value as MarketId;
 }
 export function createResearchThesisRouter(deps:{thesis:ResearchThesisStore;desk:(scope:MarketId)=>ReturnType<typeof dailyResearchDesk>;
+ calendarReview:(accountId?:string)=>Promise<ReturnType<typeof buildCalendarReview>>;
  adminOnly:(req:Request,res:Response)=>boolean;csrfValid:(req:Request)=>boolean}){
  const router=express.Router();
  router.use((req:Request,res,next)=>{res.set('Cache-Control','private, no-store');if(deps.adminOnly(req,res))next();});
@@ -26,6 +28,16 @@ export function createResearchThesisRouter(deps:{thesis:ResearchThesisStore;desk
   }
  };
  router.get('/daily',action(req=>{allowed(req.query,['market']);return deps.desk(market(req.query.market));}));
+ router.get('/calendar-review',async(req:Request,res:Response)=>{
+  const account=req.query.account;
+  if(Object.keys(req.query).some(key=>key!=='account')||
+    account!==undefined&&(typeof account!=='string'||!/^[a-zA-Z0-9_-]{1,64}$/.test(account)||
+      ['constructor','prototype','__proto__'].includes(account))){
+   return res.status(400).json({success:false,reason:'模拟账户编号或查询字段无效'});
+  }
+  try{return res.json({success:true,data:await deps.calendarReview(account as string|undefined)});}
+  catch{return res.status(503).json({success:false,reason:'本地日历关联当前不可用'});}
+ });
  router.get('/theses/:id',action(req=>{
   allowed(req.query,['market','version']);
   const version=req.query.version;
