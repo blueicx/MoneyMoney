@@ -1,0 +1,115 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),net=require('node:net');
+const {spawn,spawnSync}=require('node:child_process'),{chromium}=require('playwright');
+const dir=fs.mkdtempSync(path.join(os.tmpdir(),'mm-daily-research-')),repo=path.resolve(__dirname,'..');
+process.env.MONEYMONEY_DATA_DIR=dir;
+require('../tests/helpers/offline-drill-guard.cjs');
+const market='stocks',instrument='stock:us:AAPL',studyId='isolated-daily-study',evId='ev_daily_desk_fixture';
+function fixture(){
+ const {stateStore}=require('../dist/storage/sqlite-state'),{ResearchProjectStore}=require('../dist/features/research-projects');
+ const {createEvidenceSnapshot,verifyEvidenceSnapshotHash}=require('../dist/features/decision-intelligence');
+ const {decisionIntelligenceStore}=require('../dist/features/decision-intelligence-store');
+ const {createProjectReferenceResolver}=require('../dist/features/research-project-references');
+ const {EventStudyRepository}=require('../dist/features/event-study');
+ const {dataLakeCatalog:catalog}=require('../dist/storage/data-lake');
+ catalog.registerInstrument({type:'stock',venue:'us',symbol:'AAPL'});
+ const at='2026-01-01T00:00:00.000Z';
+ const snapshot=decisionIntelligenceStore.saveEvidence(createEvidenceSnapshot({id:evId,market,instrument,workspace:'event-intelligence',
+   dataStatus:'historical',source:{id:'isolated-research-evidence',name:'local fixture'},observedAt:at,fetchedAt:at,fields:{value:1}}));
+ const resolve=createProjectReferenceResolver({evidence:id=>decisionIntelligenceStore.getEvidence(id),verifyEvidence:verifyEvidenceSnapshotHash,
+  partition:()=>null,experiment:()=>null,decision:()=>null,signal:()=>null});
+ const store=new ResearchProjectStore(stateStore,resolve);
+ let project=store.create({market,title:'论点复核示例',question:'已有证据支持？',hypothesis:'原项目假设',counterEvidence:'变化迹象',acceptance:'人工复查'});
+ project=store.link(project.id,project.version,{kind:'evidence',id:snapshot.id});
+ new EventStudyRepository(stateStore).save({id:studyId,market,instrument,eventAt:at,title:'今天保存的事件研究',postEventSampleSize:0});
+ stateStore.close();catalog.close();return project;
+}
+async function port(){
+ const s=net.createServer();await new Promise((resolve,reject)=>{s.once('error',reject);s.listen(0,'127.0.0.1',resolve);});
+ const value=s.address().port;await new Promise(resolve=>s.close(resolve));return value;
+}
+async function main(){
+ let child,browser,page;const output=fs.openSync(path.join(dir,'server.log'),'a');
+ try{
+  const project=fixture(),appPort=await port(),base='http://127.0.0.1:'+appPort,root='/api/research/desk';
+  const env={...process.env,APP_HOST:'127.0.0.1',APP_PORT:String(appPort),MONEYMONEY_LOGIN_USER:'daily-fixture',
+   MONEYMONEY_LOGIN_PASS:'daily-research-test-only',MONEYMONEY_JWT_SECRET:'isolated-daily-desk-fixture-key-2026',
+   AI_PAPER_TRADING_ENABLED:'false',TELEGRAM_NETWORK_ENABLED:'false',TELEGRAM_POLLING_ENABLED:'false',MONEYMONEY_KLINE_STREAM_ENABLED:'false'};
+  for(const name of Object.keys(env))if(/TOKEN|API_KEY|WEBHOOK|PRIVATE_KEY|BARK_DEVICE_KEY|TELEGRAM_CHAT|TELEGRAM_ALLOWED|TELEGRAM_ADMIN/.test(name))env[name]='';
+  child=spawn(process.execPath,['--require',path.join(repo,'tests/helpers/offline-drill-guard.cjs'),'dist/web/server.js'],{cwd:repo,env,stdio:['ignore',output,output]});
+  let ready=false;for(let n=0;n<100;n++){
+   if(child.exitCode!==null)throw Error('Isolated service exited '+child.exitCode);
+   try{if((await fetch(base+'/api/health/live')).ok){ready=true;break;}}catch{}
+   await new Promise(resolve=>setTimeout(resolve,180));
+  }
+  assert.ok(ready);
+  browser=await chromium.launch({channel:'chrome',headless:true});
+  const ctx=await browser.newContext({viewport:{width:1440,height:900},hasTouch:true,serviceWorkers:'block'});
+  await ctx.route('**/*',r=>r.request().url().startsWith(base+'/')?r.continue():r.abort());
+  page=await ctx.newPage();const errors=[];page.on('pageerror',error=>errors.push(error.message));
+  await page.goto(base+'/research-daily');await page.locator('#username').fill(env.MONEYMONEY_LOGIN_USER);
+  await page.locator('#password').fill(env.MONEYMONEY_LOGIN_PASS);
+  await Promise.all([page.waitForURL(u=>u.pathname==='/research-daily'),page.locator('#submitBtn').click()]);
+  const data=async response=>{const r=await response,raw=await r.text();assert.ok(r.ok(),r.status()+' '+raw);return JSON.parse(raw).data;};
+  const before=await data(page.request.get(base+'/api/paper/ledger'));
+  await page.getByText('今天保存的事件研究',{exact:false}).last().waitFor();
+  await page.getByLabel('研究项目').selectOption(project.id);
+  const summary=text=>page.getByRole('status').getByText(text,{exact:true}).waitFor();
+  function dialog(confirm){page.once('dialog',d=>confirm?d.accept():d.dismiss());}
+  await page.getByText('新增或修订论点',{exact:true}).click();
+  await page.getByLabel('论点正文').fill('把观察条件与反证分开记录');
+  const conditions=page.getByLabel('条件说明');
+  await conditions.nth(0).fill('保存证据出现预期变化');
+  await conditions.nth(1).fill('数据口径发生冲突');
+  await page.locator('input[type="checkbox"]').first().check();
+  dialog(false);await page.getByRole('button',{name:'预览论点版本'}).click();await summary('已取消，未保存。');
+  const endpoint=base+root+'/theses/'+project.id;
+  assert.equal((await data(page.request.get(endpoint+'?market=stocks'))).thesis,null);
+  dialog(true);await page.getByRole('button',{name:'预览论点版本'}).click();await summary('已追加保存。');
+  const support=page.locator('#thesis article').first();
+  await support.getByText('追加人工复核',{exact:true}).click();
+  await support.getByLabel('人工判断').selectOption('observed');
+  await support.getByLabel('检查说明').fill('从固定例子观察到变化');
+  await support.locator('input[type="checkbox"]').check();
+  dialog(true);await support.getByRole('button',{name:'预览复核'}).click();await summary('已追加保存。');
+  const first=await data(page.request.get(endpoint+'?market=stocks'));
+  assert.equal(first.conditions[0].status,'observed');assert.equal(first.conditions[1].status,'unknown');
+  assert.equal((await page.request.get(endpoint+'?market=crypto')).status(),404);
+  assert.equal((await page.request.post(base+root+'/theses/preview',{data:{}})).status(),403);
+  const change=`
+   const path=require('node:path');
+   if(!path.basename(process.env.MONEYMONEY_DATA_DIR).startsWith('mm-daily-research-'))throw Error('not isolated');
+   const {createEvidenceSnapshot}=require('./dist/features/decision-intelligence');
+   const {decisionIntelligenceStore}=require('./dist/features/decision-intelligence-store');
+   const {stateStore}=require('./dist/storage/sqlite-state');
+   const snapshot=decisionIntelligenceStore.getEvidence(process.argv[1]);
+   decisionIntelligenceStore.saveEvidence(createEvidenceSnapshot({...snapshot,fields:{value:2}}));stateStore.close();
+  `;
+  const revised=spawnSync(process.execPath,['-e',change,evId],{cwd:repo,env,encoding:'utf8'});
+  assert.equal(revised.status,0,revised.stderr);
+  await page.getByRole('button',{name:'刷新保存记录'}).click();
+  await support.getByText('成立条件 · 证据变化，需复查',{exact:true}).waitFor();
+  const graph=await data(page.request.get(base+'/api/research/projects/'+project.id+'/graph?market=stocks'));
+  assert.deepEqual(graph.thesisImpact.conditions[0].affectedLinkIds,[project.links[0].linkId]);
+  assert.equal((await data(page.request.get(endpoint+'?market=stocks'))).conditions[0].assessment.verdict,'observed');
+  await page.getByText('新增或修订论点',{exact:true}).click();
+  await page.getByLabel('论点正文').fill('新版本仍待核验');
+  dialog(true);await page.getByRole('button',{name:'预览论点版本'}).click();await summary('已追加保存。');
+  assert.equal((await data(page.request.get(endpoint+'?market=stocks'))).conditions[0].assessment,null);
+  await page.getByLabel('论点历史').selectOption('1');
+  await page.getByText('从固定例子观察到变化',{exact:true}).waitFor();
+  for(const theme of ['light','dark','money'])for(const width of [375,390,1003,1440]){
+   await page.setViewportSize({width,height:850});await page.getByLabel('主题').selectOption(theme);
+   assert.equal(await page.evaluate(()=>document.documentElement.dataset.theme),theme);
+   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),theme+' '+width);
+   if(theme==='money'&&width===390)await page.screenshot({path:path.join(dir,'money-390.png'),fullPage:true});
+  }
+  const guest=await browser.newContext();await guest.request.post(base+'/api/auth/guest');
+  assert.equal((await guest.request.get(base+root+'/daily?market=stocks')).status(),403);
+  assert.deepEqual(await data(page.request.get(base+'/api/paper/ledger')),before);
+  assert.deepEqual(errors,[]);
+  console.log(JSON.stringify({ok:true,isolated:true,appendOnly:true,preservedOldAssessments:true,revisionGraph:true,shanghaiDay:true,guestDenied:true,csrf:true,
+    threeThemes:true,widths:[375,390,1003,1440],artifacts:dir}));
+ }catch(error){await page?.screenshot({path:path.join(dir,'failure.png')}).catch(()=>{});console.error('Isolated artifacts: '+dir);throw error;}
+ finally{await browser?.close();if(child&&child.exitCode===null&&child.signalCode===null){const closed=new Promise(resolve=>child.once('exit',resolve));child.kill();await closed;}fs.closeSync(output);}
+}
+main().catch(error=>{console.error(error.stack||error);process.exitCode=1;});

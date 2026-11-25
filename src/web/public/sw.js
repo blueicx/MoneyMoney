@@ -38,7 +38,7 @@ self.addEventListener("fetch", (event) => {
   // The general navigation fallback is shared with the dashboard; private research and
   // authenticated report downloads must never use that cache, including navigations.
   if (resourceUrl.origin === self.location.origin &&
-      /^\/(?:private-research(?:\.html)?|research-collaboration-admin|research-offline-workpack|offline-research-workpack\.html|research-custom-indicators|custom-indicators\.html|api\/private-research|api\/research\/(?:collaboration|offline-workpack|custom-indicators))(?:\/|$)/i.test(resourceUrl.pathname)) return;
+      /^\/(?:private-research(?:\.html)?|research-collaboration-admin|research-offline-workpack|offline-research-workpack\.html|research-custom-indicators|custom-indicators\.html|research-daily|daily-research\.html|api\/private-research|api\/research\/(?:collaboration|offline-workpack|custom-indicators|desk))(?:\/|$)/i.test(resourceUrl.pathname)) return;
   if (resourceUrl.origin === self.location.origin && /^\/assets\/[a-zA-Z0-9_-]+\.[a-f0-9]{16}\.(js|css)$/.test(resourceUrl.pathname)) {
     event.respondWith((async () => {
       const cached = await caches.match(event.request);

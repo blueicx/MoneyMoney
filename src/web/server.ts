@@ -51,6 +51,9 @@ import { createOfflineResearchWorkpackRouter } from './offline-research-workpack
 import { CustomIndicatorStore } from '../features/custom-indicator-store';
 import { CustomIndicatorHistory } from '../features/custom-indicator-history';
 import { createCustomIndicatorRouter } from './custom-indicator-routes';
+import { ResearchThesisStore } from '../features/research-thesis-store';
+import { dailyResearchDesk } from '../features/daily-research-desk';
+import { createResearchThesisRouter } from './research-thesis-routes';
 import { StrategyDefinitionStore } from '../features/strategy-definitions';
 import { createStrategyDefinitionRouter } from './strategy-definition-routes';
 import {RestrictedForwardStore} from '../features/restricted-forward';
@@ -574,7 +577,7 @@ const researchProjects=new ResearchProjectStore(stateStore,createProjectReferenc
 }));
 const researchCollaborators=new ResearchCollaboratorAccounts(stateStore);
 const privateResearchSpace=new ResearchCollaborationSpace(stateStore,researchProjects,id=>researchCollaborators.exists(id));
-app.get(['/private-research','/research-collaboration-admin','/research-offline-workpack','/research-custom-indicators'],(req,res)=>{
+app.get(['/private-research','/research-collaboration-admin','/research-offline-workpack','/research-custom-indicators','/research-daily'],(req,res)=>{
   res.setHeader('Cache-Control','private, no-store');
   res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
   const page=req.path.replace(/\/$/,'').toLowerCase();
@@ -583,7 +586,7 @@ app.get(['/private-research','/research-collaboration-admin','/research-offline-
     try {admin=verifyLoginToken(extractAuthToken(req))?.role==='admin';}catch{}
     if(!admin){res.redirect('/login?next='+encodeURIComponent(page));return;}
   }
-  sendBuiltPage(req,res,path.join(__dirname,'public'),page==='/research-custom-indicators'?'custom-indicators.html':
+  sendBuiltPage(req,res,path.join(__dirname,'public'),page==='/research-daily'?'daily-research.html':page==='/research-custom-indicators'?'custom-indicators.html':
     page==='/research-offline-workpack'?'offline-research-workpack.html':'private-research.html');
 });
 app.use('/api/private-research',createResearchCollaboratorRouter(researchCollaborators,privateResearchSpace));
@@ -700,7 +703,13 @@ app.use('/api/research/validation',createRestrictedValidationRouter(restrictedVa
 const savedEvidenceProofs=createSavedEvidenceProofService({catalog:dataLakeCatalog,projects:researchProjects,state:stateStore});
 const researchPreregistrations=createResearchPreregistrationStore({state:stateStore,projects:researchProjects,getSavedExperiment:id=>researchRepository.getExperiment(id)});
 app.use('/api/research/evidence-governance',createResearchEvidenceGovernanceRouter({service:savedEvidenceProofs,adminOnly,csrfValid:verifyCsrfRequest}));
-app.use('/api/research/projects',createResearchEvidenceGraphRouter({projects:researchProjects,adminOnly,getSavedExperiment:id=>researchRepository.getExperiment(id)}));
+const researchTheses=new ResearchThesisStore(stateStore,researchProjects);
+app.use('/api/research/projects',createResearchEvidenceGraphRouter({projects:researchProjects,adminOnly,getSavedExperiment:id=>researchRepository.getExperiment(id),
+  thesis:project=>{
+    const current=researchTheses.read(project.market,project.id);
+    return current.thesis?{version:current.thesis.version,projectVersion:current.thesis.projectVersion,conditions:current.conditions.map(row=>
+      ({conditionId:row.id,kind:row.kind,description:row.description,status:row.status,links:row.links,affectedLinkIds:row.affectedLinkIds}))}:null;
+  }}));
 app.use('/api/research/preregistrations',createResearchPreregistrationRouter({service:researchPreregistrations,adminOnly,csrfValid:verifyCsrfRequest}));
 const reviewQueue=new ReviewQueueStore(stateStore);
 const reviewLifecycle=new ReviewLifecycleStore(stateStore,reviewQueue);
@@ -714,6 +723,17 @@ const savedReviewAdapters=createSavedReviewAdapters(reviewQueue,{
   strategyDriftReviews:market=>strategyResearchDriftStore.reviews(market),
 });
 app.use('/api/research/review-queue',createReviewQueueRouter(reviewQueue,market=>savedReviewAdapters.candidates(market as MarketId),reviewLifecycle));
+app.use('/api/research/desk',createResearchThesisRouter({thesis:researchTheses,adminOnly,csrfValid:verifyCsrfRequest,
+  desk:market=>dailyResearchDesk(market,Date.now(),{
+    projects:scope=>researchProjects.list(scope),
+    theses:(scope,id)=>{const r=researchTheses.read(scope,id);return r.thesis?{version:r.thesis.version,
+      affected:r.conditions.filter(c=>c.affectedLinkIds.length>0).length,summary:r.summary}:null;},
+    events:scope=>eventStudyRepository.list(scope),
+    reviews:scope=>{
+      const all=savedReviewAdapters.candidates(scope),shown=all.slice(0,200),states=reviewLifecycle.states('admin',shown);
+      return {more:all.length>shown.length,items:shown.map(row=>({...row,completed:states[row.id].completed,archived:states[row.id].archived}))};
+    },
+  })}));
 const frozenAiCohorts=new AiEvaluationCohorts(stateStore,{load:createSavedCohortCaseLoader({intent:aiEvaluationLab,forecast:aiForecastLab})});
 const commonAiCases=new AiCommonCases(stateStore,{load:createSavedCohortCaseLoader({intent:aiEvaluationLab,forecast:aiForecastLab})});
 app.use('/api/research/ai-common-cases',createAiCommonCasesRouter(commonAiCases,market=>aiForecastLab.list(market).map(row=>({reference:'forecast/'+row.id,title:row.manifest.instrument+' · '+row.manifest.timeframe,status:row.status,model:row.actualModel||row.manifest.model,updatedAt:new Date(row.updatedAt).toISOString()}))));

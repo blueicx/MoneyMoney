@@ -1,0 +1,47 @@
+import express from 'express';
+import {MARKET_IDS,type MarketId} from '../features/research-contracts';
+import type {ResearchThesisStore} from '../features/research-thesis-store';
+import type {dailyResearchDesk} from '../features/daily-research-desk';
+import type {AuthPayload} from './auth';
+type Request=express.Request&{user?:AuthPayload};
+type Response=express.Response;
+function allowed(value:unknown,keys:string[]){
+ if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(key=>!keys.includes(key)))throw Error('请求字段无效');
+}
+function market(value:unknown):MarketId{
+ if(typeof value!=='string'||!MARKET_IDS.includes(value as MarketId))throw Error('研究市场无效');
+ return value as MarketId;
+}
+export function createResearchThesisRouter(deps:{thesis:ResearchThesisStore;desk:(scope:MarketId)=>ReturnType<typeof dailyResearchDesk>;
+ adminOnly:(req:Request,res:Response)=>boolean;csrfValid:(req:Request)=>boolean}){
+ const router=express.Router();
+ router.use((req:Request,res,next)=>{res.set('Cache-Control','private, no-store');if(deps.adminOnly(req,res))next();});
+ const action=(work:(req:Request)=>unknown,write=false)=>(req:Request,res:Response)=>{
+  if(write&&(!deps.csrfValid(req)||!req.user?.user))return res.status(403).json({success:false,reason:'请求验证失败'});
+  try{if(write)allowed(req.query,[]);return res.json({success:true,data:work(req)});}catch(error){
+   const reason=error instanceof Error?error.message:'';
+   const recognized=/^(研究市场|研究项目|请求字段|论点或|论点请求|论点版本|论点预览|论点历史|项目版本|必须|条件|请填写|明确|幂等|缺少)/.test(reason);
+   const status=/版本已变化|幂等/.test(reason)?409:/不存在/.test(reason)&&recognized?404:recognized?400:503;
+   return res.status(status).json({success:false,reason:recognized?reason:'研究工作台暂时不可用'});
+  }
+ };
+ router.get('/daily',action(req=>{allowed(req.query,['market']);return deps.desk(market(req.query.market));}));
+ router.get('/theses/:id',action(req=>{
+  allowed(req.query,['market','version']);
+  const version=req.query.version;
+  if(version!==undefined&&(typeof version!=='string'||!/^\d{1,2}$/.test(version)||Number(version)<1))throw Error('论点版本无效');
+  return deps.thesis.read(market(req.query.market),String(req.params.id),version===undefined?undefined:Number(version));
+ }));
+ router.post('/theses/preview',action(req=>{
+  allowed(req.body,['command']);
+  return deps.thesis.preview(req.body.command,req.user!.user);
+ },true));
+ router.post('/theses/confirm',action(req=>{
+  allowed(req.body,['command','acknowledge','expiresAt','previewToken']);
+  const rev=/^(?:"([0-9]+)"|([0-9]+))$/.exec(req.get('If-Match')||'');
+  if(!rev)throw Error('缺少明确版本');
+  return deps.thesis.confirm(req.body.command,req.user!.user,{expectedRevision:Number(rev[1]??rev[2]),expiresAt:req.body.expiresAt,
+   previewToken:req.body.previewToken,acknowledge:req.body.acknowledge,requestId:req.get('Idempotency-Key')||''});
+ },true));
+ return router;
+}

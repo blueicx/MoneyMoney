@@ -22,7 +22,7 @@ function sendPrecompressed(req: Request, res: Response, file: string, cache: str
   res.sendFile(path.basename(selected), { root: path.dirname(selected) });
 }
 
-export function sendBuiltPage(req: Request, res: Response, directory: string, page: 'index.html' | 'login.html' | 'private-research.html' | 'offline-research-workpack.html' | 'custom-indicators.html'): void {
+export function sendBuiltPage(req: Request, res: Response, directory: string, page: 'index.html' | 'login.html' | 'private-research.html' | 'offline-research-workpack.html' | 'custom-indicators.html' | 'daily-research.html'): void {
   sendPrecompressed(req, res, path.join(directory, page), page === 'index.html' || page === 'login.html' ? 'no-cache' : 'private, no-store');
 }
 
