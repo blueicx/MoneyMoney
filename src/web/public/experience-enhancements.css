@@ -164,6 +164,11 @@ html[data-mm-density="wide"] .workspace-main { padding-inline: clamp(18px,2vw,38
 .mm-shortcuts-lists > div > div > span { color: var(--text-secondary); font-size: 12px; }
 .mm-workspace-shortcuts [role="status"] { margin: 6px 0 0; }
 @media (max-width: 640px) { .mm-workspace-shortcuts button { min-height: 44px; } }
+.mm-local-usage { margin: 0 0 16px; padding: 12px; overflow-wrap: anywhere; }
+.mm-local-usage summary { cursor: pointer; font-weight: 650; }
+.mm-local-usage p { margin: 8px 0; color: var(--text-secondary); }
+.mm-local-usage label { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; }
+.mm-local-usage button { min-height: 44px; }
 .mm-reconcile-list { display: grid; gap: 8px; margin-top: 10px; }
 .mm-reconcile-card { min-width: 0; padding: 10px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg-card); }
 .mm-reconcile-heading, .mm-reconcile-metrics { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 12px; }

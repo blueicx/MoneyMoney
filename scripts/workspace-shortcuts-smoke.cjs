@@ -98,10 +98,43 @@ async function main() {
     assert.equal(await page.locator('#market-workspace-shell').getAttribute('data-workspace'),'watchlist');
     await page.goto(base+'/'); await dashboard(page);
     assert.equal(await page.locator('#market-workspace-shell').getAttribute('data-market-scope'),'watchlist');
+    const storageKey='mm-local-usage-v1', usage=page.locator('#local-usage');
+    await page.waitForFunction(()=>!!window.mmLocalUsage);
+    await page.evaluate(()=>showTab('settings'));await usage.locator('summary').click();
+    const enabled=usage.getByLabel('记录本机使用统计');
+    assert.equal(await enabled.isChecked(),false);
+    assert.equal(await page.evaluate(key=>localStorage.getItem(key),storageKey),null);
+    await page.setViewportSize({width:390,height:900}); await enabled.tap(); assert.equal(await enabled.isChecked(),true);
+    await page.evaluate(()=>{setMarketScope('stocks',{openTab:false});openWorkspace('events');});
+    await page.waitForFunction(()=>window.mmLocalUsage.snapshot().opens.events?.count>0&&window.mmLocalUsage.snapshot().loads.events?.count>0);
+    await page.evaluate(()=>{window.dispatchEvent(new ErrorEvent('error',{message:'isolated private diagnostics sample'}));});
+    await page.waitForFunction(()=>window.mmLocalUsage.snapshot().errors.client?.count===1);
+    assert.doesNotMatch(await page.evaluate(key=>localStorage.getItem(key),storageKey),/private diagnostics sample|stock:us:|\/api\//);
+    await page.reload(); await dashboard(page); await page.waitForFunction(()=>!!window.mmLocalUsage);
+    assert.equal(await page.evaluate(()=>window.mmLocalUsage.snapshot().enabled),true);
+    await page.evaluate(()=>showTab('settings'));await usage.locator('summary').click();
+    await usage.getByText('页面脚本：错误 1 次',{exact:true}).waitFor();
+    assert.equal(await enabled.isChecked(),true);
+    for(const theme of ['light','dark','money'])for(const width of [375,390,1003,1440]){
+      await page.setViewportSize({width,height:900});
+      await page.evaluate(t=>t==='light'?document.documentElement.removeAttribute('data-theme'):document.documentElement.setAttribute('data-theme',t),theme);
+      assert.ok(await usage.evaluate(el=>el.scrollWidth<=el.clientWidth+2),theme+' '+width);
+      if(theme==='money'&&width===390)await usage.screenshot({path:path.join(dir,'local-usage-money-390.png')});
+    }
+    await enabled.uncheck();
+    await usage.getByRole('status').getByText('已停止记录。',{exact:true}).waitFor();
+    page.once('dialog', dialog => dialog.dismiss());await usage.getByRole('button',{name:'清空本机汇总'}).click();
+    await usage.getByText('页面脚本：错误 1 次',{exact:true}).waitFor();
+    page.once('dialog', dialog => dialog.accept());await usage.getByRole('button',{name:'清空本机汇总'}).click();
+    await usage.getByText('还没有本机统计。',{exact:true}).waitFor();
+    const beforeGuestUsage=await page.evaluate(key=>localStorage.getItem(key),storageKey);
     page.once('dialog', dialog => dialog.accept());
     await Promise.all([page.waitForURL(url=>url.pathname==='/login'),page.evaluate(() => window.mmLogout())]);
     await Promise.all([page.waitForURL(url=>url.pathname==='/'),page.click('#guestBtn')]); await dashboard(page);
     assert.equal(await page.evaluate(() => window.mm_isGuest),true);
+    assert.equal(await usage.isVisible(),false);
+    assert.equal(await page.evaluate(()=>!!window.mmLocalUsage),false);
+    assert.equal(await page.evaluate(key=>localStorage.getItem(key),storageKey),beforeGuestUsage);
     assert.equal(await page.evaluate(() => window.mmWorkspaceShortcuts.state().home),null);
     assert.equal(await page.evaluate(() => window.mmWorkspaceShortcuts.open({market:'stocks',workspace:'paper'})),false);
     await openPalette(page); assert.doesNotMatch(await panel.innerText(),/模拟盘与 AI 跑单/);
@@ -110,7 +143,7 @@ async function main() {
     assert.notEqual(await page.locator('#market-workspace-shell').getAttribute('data-workspace'),'paper');
     assert.equal(await page.evaluate(() => window.mmWorkspaceShortcuts.state().home),null);
     assert.deepEqual(modelRequests,[]); assert.deepEqual(errors,[]);
-    console.log(JSON.stringify({success:true,offline:true,adminGuestIsolation:true,explicitUrlPriority:true,homeAndFavorites:true,threeThemes:true,widths:[375,390,1003,1440],modelRequests:0,artifacts:dir}));
+    console.log(JSON.stringify({success:true,offline:true,adminGuestIsolation:true,explicitUrlPriority:true,homeAndFavorites:true,localUsage:true,threeThemes:true,widths:[375,390,1003,1440],modelRequests:0,artifacts:dir}));
   } finally { await browser?.close(); if (child.exitCode==null) { child.kill(); await new Promise(resolve=>child.once('exit',resolve)); } }
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

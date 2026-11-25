@@ -228,12 +228,19 @@
     async invoke(group, name, args, guardContext = false) {
       const context = guardContext ? invocationContext() : null;
       const run = async () => {
+        const usage=window.mmLocalUsage, consent=usage?.token(), started=consent==null?null:performance.now();
+        let resourcesReady=false;
         try {
           await ensure(group);
+          resourcesReady=true;
           if (guardContext && context !== invocationContext()) return;
+          if(started!==null)usage.record('loads',group,performance.now()-started,consent);
           return window[name](...args);
         }
-        catch (error) { window.showToast?.(error.message || '工作区加载失败，请重试', 'error'); throw error; }
+        catch (error) {
+          if(started!==null&&!resourcesReady&&(!guardContext||context===invocationContext()))usage.record('errors','workspace_load',undefined,consent);
+          window.showToast?.(error.message || '工作区加载失败，请重试', 'error'); throw error;
+        }
       };
       if (!guardContext) return run();
       const existing = [...pendingActions].find(row => row.group === group && row.name === name && row.context === context

@@ -152,7 +152,8 @@ html = html.replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (tag, attributes,
   const src = attributes.match(/\bsrc\s*=\s*["']([^"']+)["']/i)?.[1];
   if (isDashboardRuntime) {
     collectingDashboardStartup = true;
-    dashboardStartupParts.push({ name: 'dashboard-startup-runtime', code: fs.readFileSync(path.join(source,'workspace-history.js'),'utf8')+'\n'+splitWorkspaces(code) });
+    const shellHelpers=['workspace-history.js','local-usage.js'].map(file=>fs.readFileSync(path.join(source,file),'utf8')).join('\n');
+    dashboardStartupParts.push({ name: 'dashboard-startup-runtime', code: shellHelpers+'\n'+splitWorkspaces(code) });
     return dashboardStartupPlaceholder;
   }
   if (collectingDashboardStartup) {

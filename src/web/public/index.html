@@ -376,6 +376,15 @@
       <div id="settings-tab" class="tab-content">
         <div class="section-title">⚙️ 策略设置</div>
         <p class="guest-admin-only"><a href="/research-daily">每日研究</a> · <a href="/research-collaboration-admin">管理私人研究协作</a> · <a href="/research-offline-workpack">离线研究工作包</a> · <a href="/research-custom-indicators">自定义指标</a></p>
+        <details id="local-usage" class="glass-card mm-local-usage guest-admin-only" hidden>
+          <summary>本机使用统计</summary>
+          <p>默认关闭。开启后，仅在当前浏览器保存工作区打开次数、界面资源就绪耗时与错误计数。不记录标的、网址或错误原文。</p>
+          <label><input type="checkbox" data-usage-enabled> 记录本机使用统计</label>
+          <p data-usage-summary></p>
+          <ul data-usage-rows></ul>
+          <button type="button" class="tab" data-usage-clear>清空本机汇总</button>
+          <span role="status" data-usage-status></span>
+        </details>
         <div class="glass-card" style="padding:18px;border-radius:20px;margin-bottom:24px;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
             <div style="font-weight:700;">📡 数据源健康</div>

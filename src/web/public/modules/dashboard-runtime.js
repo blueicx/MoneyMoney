@@ -13628,6 +13628,7 @@ async function startDashboard() {
   markMmPerformanceStage('dashboard-start');
   await waitForDashboardAuthState();
   try{if(window.mm_isLoggedIn===true&&window.mm_isGuest!==true)window.mmPreferenceJournal=window.MoneyWorkspaceHistory?.createPreferenceJournal(localStorage);}catch{}
+  window.mmLocalUsage=window.MoneyLocalUsage?.install(window);
   markMmPerformanceStage('dashboard-auth-ready');
   markMmPerformanceStage('theme-start');
   initTheme();
