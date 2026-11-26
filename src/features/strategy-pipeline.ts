@@ -2,6 +2,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import type {SQLiteStateStore} from '../storage/sqlite-state';
 import {createWalkForwardFolds} from './backtest-analysis';
 import type {MarketId} from './research-contracts';
+import type {SignalEnrollment} from './saved-signal-board';
 import {runRestrictedHistoricalExperiment} from './restricted-experiment';
 
 type State=Pick<SQLiteStateStore,'get'|'set'|'transaction'|'health'|'appendAudit'>;
@@ -162,6 +163,8 @@ interface Row {
   status:'preview'|'confirmed'|'stopped';
   revision:number;
   forwardObservationId:string|null;
+  confirmation?:{at:number;hash:string};
+  stopProof?:{at:number;hash:string};
   updatedAt:number;
 }
 
@@ -212,13 +215,57 @@ export class StrategyPipelineStore {
  private index(){const rows=this.state.get<string[]>('strategy-pipeline:index:v1')||[];if(!this.state.health.ok||!Array.isArray(rows)||rows.length>50||rows.some(id=>!/^pipeline_[a-f0-9]{64}$/.test(id)))throw Error('策略流水线目录不可核验');return rows;}
  private read(id:string,market?:MarketId):Row{
   this.index();if(!/^pipeline_[a-f0-9]{64}$/.test(id))throw Error('策略流水线ID无效');
-  const row=this.state.get<Row>('strategy-pipeline:'+id);if(!row||row.id!==id||digest(row.manifest)!==row.manifestHash||digest(row.result)!==row.manifest.resultHash||!row.result||!Array.isArray(row.result.results))throw Error('策略流水线清单或结果Hash不可核验');
+  const row=this.checkedRow(id,this.state.get<Row>('strategy-pipeline:'+id));if(!row)throw Error('策略流水线清单或结果Hash不可核验');
   if(market!==undefined&&row.manifest.market!==market)throw Error('策略流水线市场不匹配');
   return structuredClone(row);
+ }
+ private checkedRow(id:string,row:Row|null){
+  return row?.id===id&&row.manifest&&row.result&&Array.isArray(row.manifest.candidateVersions)&&Array.isArray(row.result.results)&&
+   digest(row.manifest)===row.manifestHash&&digest(row.result)===row.manifest.resultHash?row:null;
  }
  private save(row:Row,action:string){row.revision++;row.updatedAt=this.now();this.state.set('strategy-pipeline:'+row.id,row);this.state.appendAudit({id:randomUUID(),action:'strategy-pipeline-'+action,detail:JSON.stringify({id:row.id,revision:row.revision,manifestHash:row.manifestHash,status:row.status}),at:new Date(this.now()).toISOString()});return this.view(row.id);}
  view(id:string,market?:MarketId){const row=this.read(id,market);return {id:row.id,market:row.manifest.market,instrument:row.manifest.instrument,timeframe:row.manifest.timeframe,status:row.status,revision:row.revision,manifestHash:row.manifestHash,parameterBudget:row.manifest.parameterBudget,folds:row.result.results.length,failedFolds:row.result.failures.length,sealedWindow:row.result.sealedWindow,forwardObservationId:row.forwardObservationId,result:row.result,executionEnabled:false,ordersCreated:0,modelCalls:0,reason:row.result.reason,updatedAt:row.updatedAt};}
  list(market:string){if(!['stocks','crypto','options','prediction'].includes(market))throw Error('市场无效');return this.index().map(id=>this.read(id)).filter(row=>row.manifest.market===market).map(row=>({id:row.id,market:row.manifest.market,instrument:row.manifest.instrument,timeframe:row.manifest.timeframe,status:row.status,revision:row.revision,folds:row.result.results.length,failedFolds:row.result.failures.length,manifestHash:row.manifestHash,updatedAt:row.updatedAt}));}
+ /** Companion board reads fixed scope and confirmation evidence; old records are not backfilled. */
+ signalEnrollments(scope:{market:'stocks';instrument:string;timeframe:string},asOf:number){
+  const items:SignalEnrollment[]=[];
+  let unknown=0;
+  for(const id of this.index()){
+   const candidate=this.state.get<Row>('strategy-pipeline:'+id);
+   const m=candidate?.manifest;
+   if(!m||m.market!==scope.market||m.instrument!==scope.instrument||m.timeframe!==scope.timeframe||
+      m.forwardObservationId===undefined||candidate?.status==='preview')continue;
+   const row=this.checkedRow(id,candidate);
+   if(!row||(row.status!=='confirmed'&&row.status!=='stopped')||!row.forwardObservationId||row.forwardObservationId!==m.forwardObservationId){unknown++;continue;}
+   const c=row.confirmation,s=row.stopProof;
+   if(!c){
+    if(!s||s.hash!==digest(['stop',row.id,row.manifestHash,null,s.at]))unknown++;
+    continue;
+   }
+   if(!Number.isSafeInteger(c.at)||c.at<m.createdAt||c.at<timestamp(m.asOf)||
+      c.hash!==digest(['confirm',row.id,row.manifestHash,c.at])){unknown++;continue;}
+   if(c.at>asOf)continue;
+   if((row.status==='stopped')!==Boolean(s)||
+      s&&(!Number.isSafeInteger(s.at)||s.at<c.at||s.hash!==digest(['stop',row.id,row.manifestHash,c.hash,s.at]))){unknown++;continue;}
+   if(s&&s.at<=asOf)continue;
+   let observation;
+   try{observation=this.deps.forwardObservation?.(row.forwardObservationId);}catch{unknown++;continue;}
+   if(!observation||observation.id!==row.forwardObservationId||observation.market!==scope.market||
+      observation.instrument!==scope.instrument||observation.timeframe!==scope.timeframe){unknown++;continue;}
+   const selected=m.candidateVersions.find(v=>v.id===observation.strategyId&&v.hash===observation.strategyHash);
+   const folds=selected?row.result.results.filter(v=>v.status==='passed'&&v.selectedCandidateId===selected.id).map(v=>v.index):[];
+   if(!selected||!folds.length)continue;
+   try{
+    const version=this.deps.definition(selected.id,selected.hash);
+    if(version.id!==selected.id||version.hash!==selected.hash||version.market!==scope.market||
+       version.definition?.timeframe!==scope.timeframe||!(timestamp(version.createdAt)<=c.at)){unknown++;continue;}
+   }catch{unknown++;continue;}
+   items.push({...scope,pipelineId:row.id,manifestHash:row.manifestHash,observationId:row.forwardObservationId,
+    strategyId:selected.id,strategyHash:selected.hash,confirmedAt:c.at,stoppedAt:s?.at??null,
+    training:{id:m.snapshotId,hash:m.snapshotHash},folds});
+  }
+  return {items,unknown};
+ }
  async preview(input:StrategyPipelineInput){
   const allowed=['market','instrument','timeframe','asOf','requestId','candidateVersions','parameterBudget','trainBars','validationBars','sealedBars','folds','forwardObservationId'];
   if(!input||Object.keys(input).some(key=>!allowed.includes(key))||!['stocks','crypto','options','prediction'].includes(input.market))throw Error('策略流水线市场或字段无效，不接受客户端行情或审批结论');
@@ -250,6 +297,6 @@ export class StrategyPipelineStore {
   const manifest:Manifest={market,instrument:input.instrument,timeframe:input.timeframe,asOf:new Date(cut).toISOString(),requestId:input.requestId,candidateVersions:input.candidateVersions,parameterBudget:input.parameterBudget,trainBars:input.trainBars,validationBars:input.validationBars,sealedBars:input.sealedBars,...(input.folds===undefined?{}:{folds:input.folds}),...(input.forwardObservationId?{forwardObservationId:input.forwardObservationId}:{}),rows:bars.length,snapshotId:history.snapshot.id,snapshotHash:history.snapshot.contentHash,resultHash:digest(result),interpreterVersion:'strategy-pipeline-v1',createdAt:this.now()};
   return this.state.transaction(()=>{const duplicate=this.state.get<Row>('strategy-pipeline:'+id);if(duplicate){if(duplicate.requestHash!==requestHash)throw Error('请求ID已绑定另一流水线');return this.view(id);}const row:Row={id,requestHash,manifest,manifestHash:digest(manifest),result,status:'preview',revision:0,forwardObservationId:input.forwardObservationId||null,updatedAt:this.now()};this.state.set('strategy-pipeline:index:v1',[...this.index(),id]);return this.save(row,'preview');});
  }
- confirm(id:string,revision:number,hash:string,ack:boolean,market?:MarketId){return this.state.transaction(()=>{const row=this.read(id,market);if(row.status!=='preview'||row.revision!==revision||row.manifestHash!==hash||ack!==true)throw Error('需要有效预览与明确确认');if(row.result.status==='failed')throw Error('全部折失败的流水线不能确认研究结论');row.status='confirmed';return this.save(row,'confirm');});}
- stop(id:string,revision:number,market?:MarketId){return this.state.transaction(()=>{const row=this.read(id,market);if(row.revision!==revision||row.status==='stopped')throw Error('流水线版本或状态不允许停止');row.status='stopped';return this.save(row,'stop');});}
+ confirm(id:string,revision:number,hash:string,ack:boolean,market?:MarketId){return this.state.transaction(()=>{const row=this.read(id,market);if(row.status!=='preview'||row.revision!==revision||row.manifestHash!==hash||ack!==true)throw Error('需要有效预览与明确确认');if(row.result.status==='failed')throw Error('全部折失败的流水线不能确认研究结论');const at=this.now();row.confirmation={at,hash:digest(['confirm',row.id,row.manifestHash,at])};row.status='confirmed';return this.save(row,'confirm');});}
+ stop(id:string,revision:number,market?:MarketId){return this.state.transaction(()=>{const row=this.read(id,market);if(row.revision!==revision||row.status==='stopped')throw Error('流水线版本或状态不允许停止');const at=this.now();row.stopProof={at,hash:digest(['stop',row.id,row.manifestHash,row.confirmation?.hash??null,at])};row.status='stopped';return this.save(row,'stop');});}
 }

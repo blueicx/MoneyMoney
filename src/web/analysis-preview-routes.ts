@@ -2,6 +2,7 @@ import express from 'express';
 import { previewPositionSizing } from '../features/position-sizing';
 import { buildCorrelationMatrix, renderCorrelationCsv } from '../features/correlation-matrix';
 import { buildSignalBoard } from '../features/strategy-signal-board';
+import type { buildSavedSignalBoard } from '../features/saved-signal-board';
 import { renderSavedCorrelationCsv, type buildSavedCorrelation } from '../features/saved-correlation';
 import type { previewSavedPositionSizing } from '../features/saved-position-sizing';
 
@@ -9,6 +10,7 @@ import type { previewSavedPositionSizing } from '../features/saved-position-sizi
 export function createAnalysisPreviewRouter(deps: {
   adminOnly(req: express.Request, res: express.Response): boolean;
   csrfValid(req: express.Request): boolean;
+  savedSignals?(input:unknown):ReturnType<typeof buildSavedSignalBoard>;
   listSignals?(market: string, instrument?: string): unknown[];
   savedCorrelation?(input:unknown):ReturnType<typeof buildSavedCorrelation>;
   savedSizing?(input:unknown):ReturnType<typeof previewSavedPositionSizing>;
@@ -84,6 +86,13 @@ export function createAnalysisPreviewRouter(deps: {
         return res.status(200).send(renderSavedCorrelationCsv(result));
       }
       return res.json({success:true,data:result});
+    }catch(error){return fail(res,error);}
+  });
+
+  router.get('/signals/saved', (req,res)=>{
+    try{
+      if(!deps.savedSignals)return fail(res,Error('封存信号看板暂不可用'),503);
+      return res.json({success:true,data:deps.savedSignals(req.query)});
     }catch(error){return fail(res,error);}
   });
 

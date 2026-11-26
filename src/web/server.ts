@@ -309,6 +309,7 @@ import { HistoricalUniverseStore } from '../features/historical-universe';
 import { createHistoricalUniverseRouter } from './historical-universe-routes';
 import { createInsightRouter } from './insight-routes';
 import { createAnalysisPreviewRouter } from './analysis-preview-routes';
+import { buildSavedSignalBoard } from '../features/saved-signal-board';
 import { buildSavedCorrelation } from '../features/saved-correlation';
 import { previewSavedPositionSizing } from '../features/saved-position-sizing';
 import { createResearchTemplateRouter } from './research-template-routes';
@@ -919,6 +920,16 @@ app.use('/api/analysis',createAnalysisPreviewRouter({adminOnly,csrfValid:verifyC
         if(proof.dataStatus!=='historical')return null;
         return {id:snapshot.id,hash:snapshot.contentHash,instrument,market,timeframe:snapshot.timeframe,currency:proof.currency,source:proof.source,asOf:snapshot.asOf};
       }catch{return null;}
+    },
+  }),
+  savedSignals:input=>buildSavedSignalBoard(input,{
+    enrollments:(scope,at)=>strategyPipelineStore.signalEnrollments(scope,at),
+    captures:id=>restrictedForwardStore.savedSignalProofs(id),
+    snapshot:id=>{
+      const row=dataLakeCatalog.getSnapshot(id);
+      if(row?.market!=='stocks')return null;
+      const proof=dataLakeCatalog.readWorkflowSnapshot('stocks',id);
+      return proof?{...row,market:'stocks',instrument:proof.instrument}:null;
     },
   }),
   listSignals:(market,instrument)=>decisionIntelligenceStore.listSignalOutcomes(market as MarketId,instrument)}));

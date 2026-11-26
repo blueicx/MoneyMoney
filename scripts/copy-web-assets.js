@@ -208,6 +208,7 @@ modules.research.push(
   fs.readFileSync(path.join(source, 'replay-bookmarks-workspace.js'), 'utf8'),
   fs.readFileSync(path.join(source, 'saved-correlation-workspace.js'), 'utf8'),
   fs.readFileSync(path.join(source, 'saved-position-sizing-workspace.js'), 'utf8'),
+  fs.readFileSync(path.join(source, 'saved-strategy-signals-workspace.js'), 'utf8'),
   fs.readFileSync(path.join(source, 'token-economics-workspace.js'), 'utf8'),
   fs.readFileSync(path.join(source, 'token-economics-declarations-workspace.js'), 'utf8'),
   fs.readFileSync(path.join(source, 'token-economics-records-workspace.js'), 'utf8'),

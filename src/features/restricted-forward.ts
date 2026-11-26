@@ -1,5 +1,6 @@
 import {createHash,randomUUID} from 'node:crypto';
 import type {SQLiteStateStore} from '../storage/sqlite-state';
+import {sealSavedSignal,type SavedSignalProof} from './saved-signal-board';
 import type {SignalOutcome} from './decision-intelligence';
 import {restrictedStrategy} from './strategy-definitions';
 import {observeForwardSignal} from './signal-forward';
@@ -10,7 +11,7 @@ import type {PointInTimeSnapshot,DatasetPartition,DataRevision} from '../storage
 type State=Pick<SQLiteStateStore,'get'|'set'|'transaction'|'appendAudit'|'health'|'acquireLease'|'getLease'|'releaseLease'>;
 type History={dataStatus:string;source:string|null;updatedAt:string|null;reason?:string;snapshot?:{id:string;contentHash:string};rows:Array<Record<string,any>>};
 type Dependencies={definition:(id:string,hash:string)=>any;experiment:(id:string)=>any;resolve:(market:string,instrument:string)=>{id:string;symbol:string}|null;signals:{get:(id:string)=>SignalOutcome|null;list:()=>SignalOutcome[];save:(s:SignalOutcome)=>unknown};catalog?:{snapshot:(id:string)=>PointInTimeSnapshot|null;partitions:()=>DatasetPartition[];revisions:()=>DataRevision[]};validation?:{plan:(id:string)=>any;result:(id:string)=>any};execution?:(id:string)=>Record<string,any>};
-interface Session {id:string;mode:'observation-only';market:'stocks';instrument:string;strategyId:string;strategyHash:string;timeframe:string;experimentId:string;source:string;startedAt:number;observingSince:number;status:'active'|'paused'|'stopped';revision:number;signalIds:string[];captures:Array<{id:string;at:number;snapshotId:string|null;dataHash:string|null;reason:string}>;reason:string;dataStatus:string;lastBarTime:number|null;lease?:{owner:string;expiresAt:number};updatedAt:number}
+interface Session {id:string;mode:'observation-only';market:'stocks';instrument:string;strategyId:string;strategyHash:string;timeframe:string;experimentId:string;source:string;startedAt:number;observingSince:number;status:'active'|'paused'|'stopped';revision:number;signalIds:string[];savedSignals?:SavedSignalProof[];captures:Array<{id:string;at:number;snapshotId:string|null;dataHash:string|null;reason:string}>;reason:string;dataStatus:string;lastBarTime:number|null;lease?:{owner:string;expiresAt:number};updatedAt:number}
 const hash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const timestamp=(v:unknown)=>v instanceof Date?v.getTime():Date.parse(String(v));
 export class RestrictedForwardStore {
@@ -19,6 +20,14 @@ export class RestrictedForwardStore {
  read(id:string,market='stocks'):Session {if(!/^forward_[a-f0-9]{64}$/.test(id))throw Error('前向观察ID无效');const row=this.state.get<Session>('restricted-forward:'+id);if(!this.state.health.ok||!row||row.id!==id||row.market!==market||row.mode!=='observation-only'||!Array.isArray(row.signalIds)||!Array.isArray(row.captures))throw Error('前向观察不存在、损坏或市场不匹配');return structuredClone(row);}
  list(market:string){if(!['stocks','crypto','options','prediction'].includes(market))throw Error('市场无效');return this.index().map(id=>this.read(id)).filter(row=>row.market===market);}
  private linkedSignal(row:Session,key:string){const signal=this.deps.signals.get(key);if(!signal||signal.id!==key||signal.market!=='stocks'||signal.instrument!==row.instrument||signal.strategyVersion!==row.strategyHash||signal.strategyId!==row.strategyId||signal.experimentId!==row.experimentId||signal.timeframe!==row.timeframe||signal.source!==row.source||signal.triggeredAt<row.startedAt||signal.triggeredAt>this.now()||(signal as any).forwardObservation?.sessionId!==row.id)throw Error('已有信号血缘不一致，不猜测配对或更新');return signal;}
+ savedSignalProofs(id:string){
+  try{
+   const row=this.read(id),proofs=row.savedSignals===undefined?[]:row.savedSignals,ids=new Set(row.signalIds);
+   if(!Array.isArray(proofs)||proofs.length>200||ids.size!==row.signalIds.length||
+      new Set(proofs.map(p=>p?.signalId)).size!==proofs.length||proofs.some(p=>!p||!ids.has(p.signalId)))return undefined;
+   return {proofs,legacyCount:ids.size-proofs.length};
+  }catch{return undefined;}
+ }
  signals(id:string){const row=this.read(id);return row.signalIds.map(key=>this.linkedSignal(row,key));}
   gaps(id:string,validationId?:string){return buildResearchGaps(this.readiness(id,validationId));}
  readiness(id:string,validationId?:string){
@@ -56,7 +65,7 @@ export class RestrictedForwardStore {
    const valid=row.status==='active'&&row.revision===claim.revision&&row.lease?.owner===owner&&lease?.owner===owner&&!lease.expired;
    const ownRowLease=row.lease?.owner===owner;this.state.releaseLease(leaseKey,owner);if(ownRowLease)delete row.lease;
    if(!valid){if(ownRowLease)this.state.set('restricted-forward:'+id,row);return {error:'观察已暂停、状态变化或租约失效，迟到结果未写入'};}
-   let reason=failure||history?.reason||'',status=history?.dataStatus||'failed';const snapshot=history?.snapshot,checkpoint=row.lastBarTime,pendingSignals:SignalOutcome[]=[];
+   let reason=failure||history?.reason||'',status=history?.dataStatus||'failed';const snapshot=history?.snapshot,checkpoint=row.lastBarTime,pendingSignals:SignalOutcome[]=[],newProofs:SavedSignalProof[]=[];
    try{
     if(failure)throw Error(failure);if(history?.dataStatus!=='historical'||!snapshot||!/^[a-f0-9]{64}$/.test(snapshot.contentHash))throw Error(reason||'缺少可核验的归档快照');
     if(history.source!==row.source)throw Error('来源与冻结实验不同，不跨来源补位');
@@ -76,11 +85,18 @@ export class RestrictedForwardStore {
     if(!last||last.time+interval<=row.observingSince||last.time<=(row.lastBarTime??-Infinity)){reason='等待启动/恢复后新完成的K线；已观察或错过的历史不补记';}
     else if(this.now()-(last.time+interval)>interval){reason='最新归档K线过期，未补记旧信号';}
     else {row.lastBarTime=last.time;const point=evaluated.points.find((p:any)=>p.time===last.time);reason=point?'最新完成K线满足条件；只保存前向走势观察，不创建订单':evaluated.latest?.reason||'最新完成K线未触发所选版本';
-     if(point){if(this.deps.signals.list().length>=5000)throw Error('信号容量已满，未覆盖或删除旧信号');const signalId='rf_signal_'+hash([id,last.time,point.direction]);if(this.deps.signals.get(signalId)&&!row.signalIds.includes(signalId))throw Error('信号ID已存在但未明确关联，不猜测配对');if(!this.deps.signals.get(signalId)){pendingSignals.push({id:signalId,market:'stocks',instrument:row.instrument,strategyId:row.strategyId,strategyVersion:row.strategyHash,experimentId:row.experimentId,timeframe:row.timeframe,source:row.source,triggeredAt:this.now(),entryPrice:point.price,action:point.direction==='sell'?'SELL':'BUY',sample:'live',status:'confirmed',confirmationDelayMs:this.now()-(last.time+interval),statusReason:'手动前向观察确认；参考收盘价，不是成交价或交易指令',evidenceRefs:[snapshot.id],forwardObservation:{sessionId:id,barTime:last.time,executionEnabled:false,horizons:{},observedAt:this.now(),reason:'仅后续标的涨跌'}} as SignalOutcome);}if(!row.signalIds.includes(signalId))row.signalIds.push(signalId);}
+     if(point){if(this.deps.signals.list().length>=5000)throw Error('信号容量已满，未覆盖或删除旧信号');const signalId='rf_signal_'+hash([id,last.time,point.direction]);if(this.deps.signals.get(signalId)&&!row.signalIds.includes(signalId))throw Error('信号ID已存在但未明确关联，不猜测配对');if(!this.deps.signals.get(signalId)){const savedAt=this.now(),action=point.direction==='sell'?'SELL':'BUY';
+       newProofs.push(sealSavedSignal({market:row.market,instrument:row.instrument,timeframe:row.timeframe,observationId:row.id,
+        signalId,strategyId:row.strategyId,strategyHash:row.strategyHash,savedAt,barTime:last.time,source:row.source,
+        snapshot:{id:snapshot.id,hash:snapshot.contentHash},action}));
+       pendingSignals.push({id:signalId,market:'stocks',instrument:row.instrument,strategyId:row.strategyId,strategyVersion:row.strategyHash,experimentId:row.experimentId,timeframe:row.timeframe,source:row.source,triggeredAt:savedAt,entryPrice:point.price,action,sample:'live',status:'confirmed',confirmationDelayMs:this.now()-(last.time+interval),statusReason:'手动前向观察确认；参考收盘价，不是成交价或交易指令',evidenceRefs:[snapshot.id],forwardObservation:{sessionId:id,barTime:last.time,executionEnabled:false,horizons:{},observedAt:this.now(),reason:'仅后续标的涨跌'}} as SignalOutcome);}if(!row.signalIds.includes(signalId))row.signalIds.push(signalId);}
     }
     status='historical';
    }catch(e){reason=e instanceof Error?e.message:'观察计算失败';status='unavailable';row.lastBarTime=checkpoint;}
-   if(status==='historical')for(const signal of pendingSignals)this.deps.signals.save(signal);
+   if(status==='historical'){
+    for(const signal of pendingSignals)this.deps.signals.save(signal);
+    if(newProofs.length)row.savedSignals=[...(row.savedSignals||[]),...newProofs];
+   }
    const receiptId=hash([snapshot?.contentHash||null,row.lastBarTime,status,status==='historical'?null:reason]);if(!row.captures.some(c=>c.id===receiptId)&&row.captures.length<200)row.captures.push({id:receiptId,at:this.now(),snapshotId:snapshot?.id||null,dataHash:snapshot?.contentHash||null,reason});row.reason=reason;row.dataStatus=status;row.revision++;row.updatedAt=this.now();this.state.set('restricted-forward:'+id,row);return {row};
   });if(result.error)throw Error(result.error);return result.row!;
  }
