@@ -310,6 +310,7 @@ import { createHistoricalUniverseRouter } from './historical-universe-routes';
 import { createInsightRouter } from './insight-routes';
 import { createAnalysisPreviewRouter } from './analysis-preview-routes';
 import { buildSavedCorrelation } from '../features/saved-correlation';
+import { previewSavedPositionSizing } from '../features/saved-position-sizing';
 import { createResearchTemplateRouter } from './research-template-routes';
 import { ReportScheduleStore } from '../features/report-schedules';
 import { createReportScheduleRouter } from './report-schedule-routes';
@@ -897,6 +898,29 @@ app.use('/api',createInsightRouter({
 }));
 app.use('/api/analysis',createAnalysisPreviewRouter({adminOnly,csrfValid:verifyCsrfRequest,
   savedCorrelation:input=>buildSavedCorrelation(input,dataLakeCatalog),
+  listSizingReferences:(market,kind)=>{
+    if(kind==='brier')return frozenAiCohorts.list(market).map(row=>({id:row.id,hash:row.hash,frozenAt:new Date(row.createdAt).toISOString()}));
+    if(market!=='stocks')return [];
+    return researchRepository.listExperiments(60).flatMap(saved=>{
+      if(saved?.experiment?.market!==market||saved?.reproducibility?.engine!=='restricted-next-open-v1')return [];
+      try {const {id,hash,frozenAt,instrument}=describeSavedStrategyResearch(saved,market);return [{id,hash,frozenAt,instrument}];}
+      catch{return [];}
+    });
+  },
+  savedSizing:input=>previewSavedPositionSizing(input,{
+    experiment:id=>researchRepository.getExperiment(id),
+    cohort:(id,market)=>frozenAiCohorts.read(id,market),
+    forecast:id=>aiForecastLab.read(id),
+    snapshot:async(id,market,instrument)=>{
+      const snapshot=dataLakeCatalog.getSnapshot(id),identity=dataLakeCatalog.resolveInstrument(market,instrument);
+      if(!snapshot||snapshot.market!==market||snapshot.dataset!=='bars'||identity?.id!==instrument||snapshot.instrument!==identity.symbol)return null;
+      try{
+        const proof=await dataLakeCatalog.readSnapshotBarsExact(snapshot,{maxRows:10_000,maxFileBytes:16*1024*1024});
+        if(proof.dataStatus!=='historical')return null;
+        return {id:snapshot.id,hash:snapshot.contentHash,instrument,market,timeframe:snapshot.timeframe,currency:proof.currency,source:proof.source,asOf:snapshot.asOf};
+      }catch{return null;}
+    },
+  }),
   listSignals:(market,instrument)=>decisionIntelligenceStore.listSignalOutcomes(market as MarketId,instrument)}));
 app.use('/api/research/templates',createResearchTemplateRouter({adminOnly,csrfValid:verifyCsrfRequest}));
 const reportScheduleStore=new ReportScheduleStore(stateStore,path.join(DATA_ROOT,'reports','schedules'),(projectId,linkIds)=>({html:researchProjects.exportReport(projectId,linkIds,'html'),json:researchProjects.exportReport(projectId,linkIds,'json')}));

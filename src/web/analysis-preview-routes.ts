@@ -3,6 +3,7 @@ import { previewPositionSizing } from '../features/position-sizing';
 import { buildCorrelationMatrix, renderCorrelationCsv } from '../features/correlation-matrix';
 import { buildSignalBoard } from '../features/strategy-signal-board';
 import { renderSavedCorrelationCsv, type buildSavedCorrelation } from '../features/saved-correlation';
+import type { previewSavedPositionSizing } from '../features/saved-position-sizing';
 
 /** Pure analysis previews. They never persist results or touch an account. */
 export function createAnalysisPreviewRouter(deps: {
@@ -10,6 +11,8 @@ export function createAnalysisPreviewRouter(deps: {
   csrfValid(req: express.Request): boolean;
   listSignals?(market: string, instrument?: string): unknown[];
   savedCorrelation?(input:unknown):ReturnType<typeof buildSavedCorrelation>;
+  savedSizing?(input:unknown):ReturnType<typeof previewSavedPositionSizing>;
+  listSizingReferences?(market:'stocks'|'crypto',kind:'backtest'|'brier'):Array<{id:string;hash:string;frozenAt:string|null;instrument?:string}>;
 }) {
   const router = express.Router();
   const fail = (res: express.Response, error: unknown, status = 400) => res.status(status).json({ success: false, dataStatus: 'unavailable', reason: error instanceof Error ? error.message : '分析预览不可用' });
@@ -26,10 +29,28 @@ export function createAnalysisPreviewRouter(deps: {
     try {
       const body = req.body;
       if (!body || typeof body !== 'object' || Object.keys(body).some(key => !['stats', 'bankroll', 'currency', 'maxFraction', 'minimumSamples'].includes(key))) throw Error('仓位请求包含未支持字段');
-      res.json({ success: true, ...previewPositionSizing(body) });
+      res.json({ success: true, ...previewPositionSizing(body), inputProvenance: 'caller-supplied-hypothesis' });
     } catch (error) {
       fail(res, error);
     }
+  });
+
+  router.get('/position-sizing/saved/references',(req,res)=>{
+    try{
+      if(!deps.listSizingReferences)return fail(res,Error('保存仓位目录暂不可用'),503);
+      const {market,kind}=req.query;
+      if(Object.keys(req.query).some(key=>key!=='market'&&key!=='kind')||
+        (market!=='stocks'&&market!=='crypto')||(kind!=='backtest'&&kind!=='brier'))throw Error('保存统计市场或引用类型无效');
+      return res.json({success:true,data:{records:deps.listSizingReferences(market,kind)}});
+    }catch(error){return fail(res,error);}
+  });
+
+  router.post('/position-sizing/saved',async(req,res)=>{
+    try{
+      if(!deps.savedSizing)return fail(res,Error('保存仓位预览暂不可用'),503);
+      if(Object.keys(req.query).length)throw Error('保存仓位查询字段无效');
+      return res.json({success:true,data:await deps.savedSizing(req.body)});
+    }catch(error){return fail(res,error);}
   });
 
   router.post('/correlation-matrix/preview', (req, res) => {
