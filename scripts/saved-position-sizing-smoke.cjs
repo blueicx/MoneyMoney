@@ -96,17 +96,35 @@ async function main(){
   assert.equal(backtest.body.data.model,'fractional-kelly');assert.equal(backtest.body.data.stats.samples,30);
   assert.equal(backtest.body.data.reference.hash,data.backtestHash);assert.equal(backtest.body.data.dataStatus,'ready');
   assert.deepEqual(backtest.body.data.amounts,{full:250,half:125,quarter:62.5});
+  const methodPanel=page.locator('#research-methodology');
+  assert.equal(await methodPanel.getAttribute('open'),null,'methodology stays lazy until explicitly opened');
+  await panel.getByRole('button',{name:'查看计算口径'}).click();
+  await methodPanel.getByRole('heading',{name:'分数 Kelly 与风险上限'}).waitFor();
+  assert.equal(await methodPanel.getByLabel('方法与固定版本').inputValue(),'kelly-sizing@1');
+  await methodPanel.locator(':scope > summary').click();
   await panel.getByLabel('资金币种').fill('USDT');assert.equal(await panel.locator('[data-ps-result] dd').count(),0);
   const mixed=await tapResult();assert.equal(mixed.status,400);assert.match(mixed.body.reason,/币种不同/);
   await panel.getByLabel('统计来源').selectOption('brier');await read.click();await panel.getByLabel('固定统计引用').selectOption(data.cohort.id);
   const brier=await tapResult();assert.equal(brier.status,200,JSON.stringify(brier.body));
   assert.equal(brier.body.data.model,'capped-edge-heuristic');assert.equal(brier.body.data.currency,'USDT');assert.equal(brier.body.data.stats.samples,30);
   assert.equal(brier.body.data.reference.hash,data.cohort.hash);assert.equal(brier.body.data.modelCalls,0);
+  assert.equal(brier.body.data.methodologyRef,'brier-sizing-heuristic@1');
+  await panel.getByRole('button',{name:'查看计算口径'}).click();
+  await methodPanel.getByRole('heading',{name:'Brier 评分差的风险档位'}).waitFor();
+  assert.equal(await methodPanel.getByLabel('方法与固定版本').inputValue(),'brier-sizing-heuristic@1');
+  await methodPanel.getByText(/不能换算为赔率、盈利概率或期望收益/).waitFor();
+  await methodPanel.getByLabel('方法与固定版本').selectOption('brier-score@1');
+  await methodPanel.getByRole('heading',{name:'Brier 评分',exact:true}).waitFor();
   await panel.getByText('保存证据通过核验，可预览风险档位。',{exact:true}).waitFor();
   for(const theme of ['light','dark','money'])for(const width of [375,390,1003,1440]){
    await page.setViewportSize({width,height:850});
    await page.evaluate(t=>t==='light'?document.documentElement.removeAttribute('data-theme'):document.documentElement.setAttribute('data-theme',t),theme);
    assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+2),theme+' '+width);
+   assert.ok(await methodPanel.evaluate(el=>el.scrollWidth<=el.clientWidth+2),theme+' '+width+' methodology');
+   if(theme==='money'&&width===390){
+    await methodPanel.getByRole('heading',{name:'Brier 评分',exact:true}).evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
+    await page.screenshot({path:path.join(dir,'methodology-money-390.png')});
+   }
    if(theme==='money'&&width===390){
     await panel.getByText('四分之一档',{exact:true}).evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
     await page.screenshot({path:path.join(dir,'sizing-money-390.png')});

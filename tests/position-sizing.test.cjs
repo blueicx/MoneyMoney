@@ -1,6 +1,7 @@
 const test = require('node:test'), assert = require('node:assert/strict');
 require('ts-node/register/transpile-only');
 const { previewPositionSizing } = require('../src/features/position-sizing');
+const { getMethodology } = require('../src/features/methodology-catalog');
 
 const evidence = {
   market: 'stocks', instrument: 'stock:us:AAPL', kind: 'backtest', source: 'fixture',
@@ -23,6 +24,8 @@ test('fractional Kelly preview is capped and never executes', () => {
 test('brier path becomes an explicit capped edge heuristic', () => {
   const result = previewPositionSizing({ stats: { kind: 'brier', evidence: { ...evidence, kind: 'brier' }, samples: 80, brierScore: 0.18, baselineBrier: 0.25 }, bankroll: 1000, currency: 'USDT' });
   assert.equal(result.model, 'capped-edge-heuristic');
+  assert.equal(result.methodologyRef, 'brier-sizing-heuristic@1');
+  assert.match(getMethodology(result.methodologyRef).summary, /评分差/);
   assert.ok(Math.abs(result.fractions.full - 0.14) < 1e-9);
 });
 
@@ -34,6 +37,7 @@ test('insufficient or missing statistics stay unavailable with reasons', () => {
   assert.equal(negative.dataStatus, 'unavailable');
   const noEdge = previewPositionSizing({ stats: { kind: 'brier', evidence, samples: 100, brierScore: 0.3, baselineBrier: 0.25 }, bankroll: 1000, currency: 'USD' });
   assert.equal(noEdge.dataStatus, 'unavailable');
+  assert.equal(noEdge.methodologyRef, 'brier-sizing-heuristic@1');
 });
 
 test('position sizing refuses unverifiable evidence and bad currency', () => {

@@ -56,6 +56,7 @@
    const scroller=node('div');scroller.className='mm-table-scroll';scroller.tabIndex=0;scroller.setAttribute('aria-label','滚动窗口两两相关性');scroller.append(table);group.append(scroller);out.append(group);
   }
   out.append(node('p','结果 Hash：'+result.contentHash));
+  const method=window.mmMethodologyReference?.(result.methodologyRef); if(method)out.append(method);
  }
  function install(){
   const parent=document.getElementById('mm-research-lab');if(host||!parent)return;

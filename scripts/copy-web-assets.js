@@ -187,6 +187,7 @@ modules.research.push(
   fs.readFileSync(path.join(source, 'interactive-history.js'), 'utf8'),
   fs.readFileSync(path.join(source, 'professional-research.js'), 'utf8'),
   fs.readFileSync(path.join(source, 'action-research-workspace.js'), 'utf8'),
+  fs.readFileSync(path.join(source, 'methodology-workspace.js'), 'utf8'),
   fs.readFileSync(path.join(source, 'ai-evaluation-workspace.js'), 'utf8'),
   fs.readFileSync(path.join(source, 'ai-forecast-workspace.js'), 'utf8'),
   fs.readFileSync(path.join(source, 'blind-session-workspace.js'), 'utf8'),

@@ -77,6 +77,17 @@ const ENTRIES: readonly MethodologyEntry[] = [
     reviewedAt: '2026-10-28',
   },
   {
+    id: 'brier-sizing-heuristic',
+    version: 1,
+    name: 'Brier 评分差的风险档位',
+    summary: '从冻结基线减去模型 Brier 得到评分差。差值为正时，以两倍差值与用户设定上限的较小者作为最高档，再取二分之一和四分之一。',
+    inputs: ['同口径模型 Brier', '冻结基线 Brier', '资金规模', '最少样本及最大档位'],
+    assumptions: ['模型与基线使用相同的案例及结果', '资金档位采用用户声明币种'],
+    limitations: ['评分差没有单位，不能换算为赔率、盈利概率或期望收益', '没有估计流动性、尾部风险或实际仓位', '该公式是启发式，不是 Kelly'],
+    evidenceRequirements: ['固定统计引用与样本范围', '已成熟、可比较的结果及冻结基线', '至少达到样本门槛'],
+    reviewedAt: '2026-11-27',
+  },
+  {
     id: 'kelly-sizing',
     version: 1,
     name: '分数 Kelly 与风险上限',
@@ -132,7 +143,9 @@ export function methodologyRef(id: string, version = 1): string {
 /** Accepts `id` or `id@version` and returns null when the reference cannot be honoured. */
 export function getMethodology(ref: string): MethodologyEntry | null {
   if (typeof ref !== 'string' || !ref.trim() || ref.length > 120) return null;
-  const [id, rawVersion] = ref.trim().split('@');
+  const match = /^([a-z][a-z0-9-]{1,63})(?:@([1-9][0-9]{0,5}))?$/.exec(ref.trim());
+  if (!match) return null;
+  const [, id, rawVersion] = match;
   const version = rawVersion === undefined ? null : Number(rawVersion);
   const entry = ENTRIES.find(row => row.id === id && (version === null || row.version === version));
   return entry ? clone(entry) : null;

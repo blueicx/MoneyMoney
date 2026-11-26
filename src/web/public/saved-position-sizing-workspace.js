@@ -49,6 +49,7 @@
    el('p',data.coverage.from+' 至 '+data.coverage.to+' · '+data.scope.source),
    ...data.rationale.map(message=>el('p',message)),el('p','引用 '+data.reference.id+' · '+data.reference.hash),el('p','结果 Hash：'+data.contentHash));
   out.append(review);
+  const method=window.mmMethodologyReference?.(data.methodologyRef); if(method)out.append(method);
  }
  function install(){
   const parent=document.getElementById('mm-research-lab');if(panel||!parent)return;

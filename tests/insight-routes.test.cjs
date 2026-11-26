@@ -41,6 +41,7 @@ test('methodology catalog is readable by guests while private insights stay admi
     const body = await methodology.json();
     assert.ok(body.data.some(entry => entry.id === 'kelly-sizing'));
     assert.equal((await fetch(base + '/api/methodology/kelly-sizing@1')).status, 200);
+    assert.equal((await fetch(base + '/api/methodology/kelly-sizing@1@extra')).status, 404);
     assert.equal((await fetch(base + '/api/methodology/not-real')).status, 404);
     assert.equal((await fetch(base + '/api/evidence-gaps')).status, 403);
     assert.equal((await fetch(base + '/api/evidence-gaps', { headers: { 'x-test-role': 'admin' } })).status, 200);

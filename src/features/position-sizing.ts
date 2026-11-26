@@ -10,6 +10,7 @@ import { getMethodology, methodologyRef } from './methodology-catalog';
  */
 
 export type SizingModel = 'fractional-kelly' | 'capped-edge-heuristic';
+const sizingMethod = (model: SizingModel) => methodologyRef(model === 'fractional-kelly' ? 'kelly-sizing' : 'brier-sizing-heuristic');
 
 export interface SizingStats {
   kind: 'backtest' | 'brier';
@@ -66,7 +67,7 @@ function unavailable(input: SizingInput, model: SizingModel, missing: string[], 
     capFraction,
     rationale,
     missing,
-    methodologyRef: methodologyRef('kelly-sizing'),
+    methodologyRef: sizingMethod(model),
     noExecution: true as const,
   };
   return { ...payload, contentHash: createHash('sha256').update(JSON.stringify(payload)).digest('hex') };
@@ -86,10 +87,11 @@ export function previewPositionSizing(input: SizingInput): SizingPreview {
   if (!Number.isSafeInteger(minimumSamples) || minimumSamples < 10 || minimumSamples > 100000) throw new Error('最小样本数必须是 10–100000 的整数');
   const samples = input.stats.samples;
   if (!Number.isSafeInteger(samples) || samples < 0) throw new Error('样本数必须是非负整数');
-  if (getMethodology('kelly-sizing@1') === null) throw new Error('Kelly 方法论目录缺失');
+  const requestedModel = input.stats.kind === 'backtest' ? 'fractional-kelly' : 'capped-edge-heuristic';
+  if (getMethodology(sizingMethod(requestedModel)) === null) throw new Error('仓位方法论目录缺失');
   const rationale: string[] = [`资金币种 ${currency}；不进行任何汇率换算。`, `仓位上限 ${(capFraction * 100).toFixed(2)}%。`];
   const normalized = { ...input, currency };
-  if (samples < minimumSamples) return unavailable(normalized, input.stats.kind === 'backtest' ? 'fractional-kelly' : 'capped-edge-heuristic', [`样本数 ${samples} 低于门槛 ${minimumSamples}`], rationale, capFraction);
+  if (samples < minimumSamples) return unavailable(normalized, requestedModel, [`样本数 ${samples} 低于门槛 ${minimumSamples}`], rationale, capFraction);
 
   if (input.stats.kind === 'brier') {
     const model: SizingModel = 'capped-edge-heuristic';
@@ -100,7 +102,7 @@ export function previewPositionSizing(input: SizingInput): SizingPreview {
     if (typeof baseline !== 'number' || !Number.isFinite(baseline) || baseline <= 0 || baseline > 1) missing.push('冻结基线 Brier');
     if (missing.length) return unavailable(normalized, model, missing, rationale, capFraction);
     const edge = baseline! - brier!;
-    if (edge <= 0) return unavailable(normalized, model, ['相对基线没有正概率优势'], rationale, capFraction);
+    if (edge <= 0) return unavailable(normalized, model, ['Brier 评分没有优于冻结基线'], rationale, capFraction);
     const full = clamp(edge * 2, 0, capFraction);
     const half = full / 2;
     const quarter = full / 4;
@@ -112,9 +114,9 @@ export function previewPositionSizing(input: SizingInput): SizingPreview {
       fractions: { full, half, quarter },
       amounts: { full: bankroll * full, half: bankroll * half, quarter: bankroll * quarter },
       capFraction,
-      rationale: [...rationale, `Brier 优势 ${edge.toFixed(4)}，按 2 倍优势与上限截断得到启发式档位。`, '该档位是风险上限提示，不替代赔率、流动性与回撤约束。'],
+      rationale: [...rationale, `Brier 评分差 ${edge.toFixed(4)}，按 2 倍优势与上限截断得到启发式档位。`, '该档位是风险上限提示，不替代赔率、流动性与回撤约束。'],
       missing: [],
-      methodologyRef: methodologyRef('kelly-sizing'),
+      methodologyRef: sizingMethod(model),
       noExecution: true as const,
     };
     return { ...payload, contentHash: createHash('sha256').update(JSON.stringify(payload)).digest('hex') };
@@ -142,7 +144,7 @@ export function previewPositionSizing(input: SizingInput): SizingPreview {
     capFraction,
     rationale: [...rationale, `胜率 ${(winRate! * 100).toFixed(2)}%、赔率 ${payoffRatio!.toFixed(3)}，全 Kelly ${(rawKelly * 100).toFixed(2)}%，按上限截断后展示分数档位。`, '统计误差会放大 Kelly 波动，建议优先使用半 Kelly 或更低档位。'],
     missing: [],
-    methodologyRef: methodologyRef('kelly-sizing'),
+    methodologyRef: sizingMethod(model),
     noExecution: true as const,
   };
   return { ...payload, contentHash: createHash('sha256').update(JSON.stringify(payload)).digest('hex') };
