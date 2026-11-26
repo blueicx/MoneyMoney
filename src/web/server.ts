@@ -212,7 +212,7 @@ import { getFundamentalQuality } from '../features/fundamental-quality';
 import { compareCapitalHistory } from '../features/stock-capital-history';
 import { getShortInterestSnapshot } from '../features/short-interest';
 import { buildStockResearchFreshnessEnvelope } from '../features/stock-research-freshness';
-import { getMarketBreadthSnapshot } from '../features/market-breadth';
+import { getMarketBreadthSnapshot, MarketBreadthEvidenceError } from '../features/market-breadth';
 import { getInstitutionalOwnershipSnapshot } from '../features/institutional-ownership';
 import { createGuruHoldingsRouter } from '../features/guru-holdings-router';
 import * as guruHoldings from '../features/guru-holdings';
@@ -3774,8 +3774,9 @@ app.get('/api/stock/institutional/:symbol', async (req, res) => {
 app.get('/api/stock/market-breadth', async (_req, res) => {
   try {
     res.json({ success: true, data: await getMarketBreadthSnapshot() });
-  } catch (e: any) {
-    res.status(503).json({ success: false, error: e.message, data: null });
+  } catch (error) {
+    const reason = error instanceof MarketBreadthEvidenceError ? error.message : '暂时无法从 Nasdaq 取得市场宽度快照。';
+    res.status(503).json({ success: false, error: reason, reason, dataStatus: 'unavailable', data: null });
   }
 });
 

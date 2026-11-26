@@ -4228,24 +4228,52 @@ function renderFundamentalQuality(data, freshness) {
 }
 let currentShortSymbol = 'AAPL';
 let shortInterestRequestToken = 0;
-let marketBreadthRequestId = 0;
+let marketBreadthController = null;
+function abortMarketBreadth() {
+  marketBreadthController?.abort();
+  marketBreadthController = null;
+}
 async function loadMarketBreadth() {
   const el = document.getElementById('market-breadth-radar');
-  const updatedEl = document.getElementById('market-breadth-updated');
+  const status = document.getElementById('market-breadth-updated');
   if (!el) return;
-  const requestId = ++marketBreadthRequestId;
-  el.innerHTML = '<div class="skl skl-card"><div class="skl-line"></div><div class="skl-line w60"></div></div>';
+  abortMarketBreadth();
+  const controller = new AbortController();
+  marketBreadthController = controller;
+  const current = () => marketBreadthController === controller;
+  const announce = text => { if (status) status.textContent = text; };
+  const failure = reason => {
+    announce(reason);
+    el.innerHTML = '<button type="button" class="tab active" onclick="loadMarketBreadth()">重试市场宽度</button>';
+  };
+  const timeout = setTimeout(() => {
+    if (!current()) return;
+    abortMarketBreadth();
+    failure('市场宽度请求超时。可以重新读取 Nasdaq 快照。');
+  }, 28_000);
+  controller.signal.addEventListener('abort', () => {
+    clearTimeout(timeout);
+    el.setAttribute('aria-busy', 'false');
+  }, { once: true });
+  announce('正在读取 Nasdaq 市场宽度快照…');
+  el.setAttribute('aria-busy', 'true');
+  el.innerHTML = '<div class="skl skl-card" aria-hidden="true"><div class="skl-line"></div><div class="skl-line w60"></div></div>';
   try {
-    const res = await fetch('/api/stock/market-breadth');
+    const res = await fetch('/api/stock/market-breadth', { signal: controller.signal });
     const payload = await res.json();
-    if (requestId !== marketBreadthRequestId) return;
-    if (!payload.success || !payload.data) throw new Error(payload.error || 'no data');
-    if (updatedEl) updatedEl.textContent = '更新于 ' + new Date(payload.data.generatedAt).toLocaleTimeString('zh-CN');
+    if (!current()) return;
+    if (!res.ok || !payload?.success || !payload.data) return failure(payload?.reason || '暂时无法读取 Nasdaq 市场宽度快照。');
     renderMarketBreadth(payload.data);
-  } catch (e) {
-    if (requestId !== marketBreadthRequestId) return;
-    if (updatedEl) updatedEl.textContent = '';
-    el.innerHTML = '<div class="empty-tip">美股市场宽度暂时不可用，稍后可刷新重试。</div>';
+    const stamp = Date.parse(payload.data.generatedAt);
+    announce(Number.isFinite(stamp) ? '快照生成于 ' + new Date(stamp).toLocaleString('zh-CN') : '快照生成时间未知');
+  } catch (error) {
+    if (current()) failure('暂时无法读取 Nasdaq 市场宽度快照。');
+  } finally {
+    clearTimeout(timeout);
+    if (current()) {
+      marketBreadthController = null;
+      el.setAttribute('aria-busy', 'false');
+    }
   }
 }
 function renderMarketBreadth(data) {
@@ -4259,12 +4287,12 @@ function renderMarketBreadth(data) {
   const cards = [
     ['上涨占比', data.advancersPct.toFixed(1) + '%'],
     ['下跌占比', data.declinersPct.toFixed(1) + '%'],
-    ['涨跌比', data.advanceDeclineRatio.toFixed(2)],
+    ['涨跌比', data.advanceDeclineRatioAvailable === false ? '无下跌样本' : data.advanceDeclineRatio.toFixed(2)],
     ['等权收益（筛选横截面）', data.returnComparison?.equalWeightPct == null ? '不可用' : signed(data.returnComparison.equalWeightPct)],
     ['市值加权估算', data.returnComparison?.capWeightedPct == null ? '不可用' : signed(data.returnComparison.capWeightedPct)],
     ['中位涨跌', signed(data.medianChangePct)],
     ['强涨 / 强跌', data.strongAdvancersPct.toFixed(1) + '% / ' + data.strongDeclinersPct.toFixed(1) + '%'],
-    ['总成交', compact(data.totalVolume) + ' 股'],
+    [data.coverage?.missingVolume ? '已知成交量' : '总成交', data.coverage?.missingVolume === data.totalCount ? '未知' : compact(data.totalVolume) + ' 股'],
     ['覆盖公司', data.totalCount.toLocaleString()]
   ].map(([label, value]) =>
     '<div style="background:var(--bg-secondary);border-radius:9px;padding:9px;min-width:0;">' +
@@ -4276,7 +4304,7 @@ function renderMarketBreadth(data) {
       '<td style="padding:6px 4px;text-align:right;">' + row.count.toLocaleString() + '</td>' +
       '<td style="padding:6px 4px;text-align:right;">' + Number(row.advancersPct).toFixed(1) + '%</td>' +
       '<td style="padding:6px 4px;text-align:right;color:' + (row.averageChangePct >= 0 ? 'var(--green)' : 'var(--red)') + ';">' + signed(row.averageChangePct) + '</td></tr>';
-  const sectorTable = rows => `
+  const sectorTable = rows => !rows.length ? '<p class="market-breadth-empty">当前快照没有板块样本。</p>' : `
     <div style="overflow-x:auto;border:1px solid var(--border);border-radius:10px;">
       <table style="width:100%;border-collapse:collapse;font-size:11px;min-width:360px;">
         <thead><tr style="background:var(--bg-secondary);color:var(--text-secondary);">
@@ -4292,15 +4320,19 @@ function renderMarketBreadth(data) {
       <div style="font-weight:700;font-size:12px;">${safeNewsText(group.labelZh)}</div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:7px;font-size:10px;">
         <span style="background:var(--bg-secondary);border-radius:99px;padding:3px 6px;">${group.count} 家</span>
-        <span style="background:var(--bg-secondary);border-radius:99px;padding:3px 6px;">上涨 ${Number(group.advancersPct).toFixed(1)}%</span>
-        <span style="background:var(--bg-secondary);border-radius:99px;padding:3px 6px;">均值 ${signed(group.averageChangePct)}</span>
+        <span style="background:var(--bg-secondary);border-radius:99px;padding:3px 6px;">上涨 ${group.count ? Number(group.advancersPct).toFixed(1) + '%' : '未知'}</span>
+        <span style="background:var(--bg-secondary);border-radius:99px;padding:3px 6px;">均值 ${group.count ? signed(group.averageChangePct) : '未知'}</span>
       </div>
       <div style="margin-top:8px;font-size:10.5px;line-height:1.45;color:var(--text-secondary);">${safeNewsText(group.adviceZh)}</div>
     </div>`).join('');
+  const coverage = data.coverage;
+  const coverageNote = coverage
+    ? `来源返回 ${coverage.received} 行；已纳入 ${data.totalCount} 家；剔除缺少有效价格或涨跌等字段的 ${coverage.invalid} 行、重复代码 ${coverage.duplicateRows} 行。缺成交量 ${coverage.missingVolume} 家，缺市值 ${coverage.missingMarketCap} 家。`
+    : '';
   const weightingNote = data.returnComparison?.capWeightedPct == null
     ? (data.returnComparison?.reason || '来源未提供足够市值字段，市值加权估算不可用。')
     : `等权覆盖 ${data.returnComparison.equalWeightCount} 家；市值加权覆盖 ${data.returnComparison.capWeightedCount} 家。市值权重用当日市值和个股涨跌幅反推前一日市值，仅为 Nasdaq screener 估算，不等同官方指数；当前横截面不含足够历史，跳空、均线覆盖率和创新高/新低统计暂不可用。`;
-  const moversTable = `
+  const moversTable = !moverRows.length ? '<p class="market-breadth-empty">当前快照没有符合筛选条件的样本。</p>' : `
     <div style="overflow-x:auto;border:1px solid var(--border);border-radius:10px;">
       <table style="width:100%;border-collapse:collapse;font-size:11px;min-width:430px;">
         <thead><tr style="background:var(--bg-secondary);color:var(--text-secondary);">
@@ -4334,12 +4366,13 @@ function renderMarketBreadth(data) {
         <div><div style="font-weight:700;font-size:12px;margin-bottom:6px;">落后板块</div>${sectorTable(data.laggingSectors)}</div>
       </div>
       <div style="margin-top:13px;"><div style="font-weight:700;font-size:12px;margin-bottom:6px;">市值分层广度</div>
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px;">${capCards}</div></div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px;">${capCards || '<p class="market-breadth-empty">当前快照没有市值分层样本。</p>'}</div></div>
       <details style="margin-top:13px;">
         <summary style="cursor:pointer;font-weight:700;font-size:12px;display:flex;align-items:center;justify-content:space-between;gap:8px;"><span>高流动性涨跌样本</span><span class="collapse-chevron">▾</span></summary>
         <div style="margin-top:8px;">${moversTable}</div>
       </details>
       <small style="display:block;margin-top:9px;font-size:10.5px;color:var(--text-secondary);line-height:1.45;">
+        ${coverageNote ? safeNewsText(coverageNote) + '<br>' : ''}
         来源：Nasdaq Public Screener。宽度是整体风险背景，不是单独买卖指令；指数权重、板块消息和单标的结构仍要一起看。
       </small>
     </div>`;
@@ -8762,6 +8795,7 @@ function bindQuoteAndForecastReadLifecycle() {
   let previous = null;
   window.addEventListener('mm-workspace-context', event => {
     const context = event.detail || {}, next = [context.market, context.workspace, context.instrument || ''].join('|');
+    if (context.market !== 'stocks' || context.workspace !== 'breadth') abortMarketBreadth();
     if (next === previous) return;
     previous = next;
     abortQuoteAndForecastReads();
@@ -8772,6 +8806,7 @@ function bindQuoteAndForecastReadLifecycle() {
 bindQuoteAndForecastReadLifecycle();
 
 function abortMarketScopedRequests() {
+  abortMarketBreadth();
   abortQuoteAndForecastReads();
   if (window._stockLibrarySearchTimer) {
     clearTimeout(window._stockLibrarySearchTimer);

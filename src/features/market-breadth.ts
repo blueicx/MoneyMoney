@@ -42,11 +42,13 @@ export interface MarketBreadthSnapshot {
   advancersPct: number;
   declinersPct: number;
   advanceDeclineRatio: number;
+  advanceDeclineRatioAvailable?: boolean;
   averageChangePct: number;
   medianChangePct: number;
   strongAdvancersPct: number;
   strongDeclinersPct: number;
   totalVolume: number;
+  coverage?: { received: number; invalid: number; duplicateRows: number; missingVolume: number; missingMarketCap: number };
   returnComparison: BreadthReturnComparison;
   sectors: MarketSectorBreadth[];
   leadingSectors: MarketSectorBreadth[];
@@ -133,20 +135,20 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-function parseNumber(raw: any): number {
-  const value = Number(String(raw ?? '').replace(/[,$+%]/g, ''));
-  return Number.isFinite(value) ? value : NaN;
+function parseNumber(raw: unknown): number {
+  if (typeof raw !== 'string' && typeof raw !== 'number') return NaN;
+  const text = String(raw).trim().replace(/[,$%]/g, '');
+  const value = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(text) ? Number(text) : NaN;
+  return Math.abs(value) <= Number.MAX_SAFE_INTEGER ? value : NaN;
 }
 
-function parseMarketCap(raw: any): number | null {
+function parseMarketCap(raw: unknown): number | null {
   const text = String(raw ?? '').trim().toUpperCase();
-  const value = Number(text.replace(/[$,]/g, '').replace(/[KMBT]$/, ''));
-  if (!Number.isFinite(value)) return null;
-  if (text.endsWith('T')) return value * 1_000_000_000_000;
-  if (text.endsWith('B')) return value * 1_000_000_000;
-  if (text.endsWith('M')) return value * 1_000_000;
-  if (text.endsWith('K')) return value * 1_000;
-  return value;
+  const value = parseNumber(text.replace(/[KMBT]$/, ''));
+  if (!Number.isFinite(value) || value <= 0) return null;
+  const scale = ({ K: 1e3, M: 1e6, B: 1e9, T: 1e12 } as Record<string, number>)[text.slice(-1)] ?? 1;
+  const amount = value * scale;
+  return amount <= Number.MAX_SAFE_INTEGER ? amount : null;
 }
 
 function average(values: number[]): number {
@@ -164,7 +166,7 @@ function makeGroup(labelZh: string, rows: ParsedRow[]): MarketBreadthGroup {
   const changes = rows.map(row => row.changePct);
   const advancersPct = rows.length ? rows.filter(row => row.changePct > 0).length / rows.length * 100 : 0;
   const avg = average(changes);
-  const adviceZh = advancersPct >= 58 && avg > 0.25
+  const adviceZh = !rows.length ? '暂无可核验样本，不能判断该市值层方向。' : advancersPct >= 58 && avg > 0.25
     ? '该市值层参与度偏强，适合关注顺势确认。'
     : advancersPct <= 40 || avg < -0.75
       ? '该市值层抛压更明显，防守优先。'
@@ -183,7 +185,7 @@ interface ParsedRow {
   name: string;
   priceUsd: number;
   changePct: number;
-  volume: number;
+  volume: number | null;
   marketCapUsd: number | null;
   sector: string;
 }
@@ -244,30 +246,45 @@ async function requestSnapshot(): Promise<MarketBreadthSnapshot> {
     { timeout: 25_000, maxBuffer: 8 * 1024 * 1024, encoding: 'utf8' },
   );
 
-  const payload = JSON.parse(stdout) as any;
-  const rawRows = payload?.data?.rows;
-  if (!Array.isArray(rawRows) || rawRows.length < 500) throw new Error('Nasdaq 市场宽度数据无效');
+  let rawRows: unknown;
+  try { rawRows = JSON.parse(stdout)?.data?.rows; }
+  catch { throw new MarketBreadthEvidenceError('来源没有返回有效的市场宽度数据。'); }
+  return buildMarketBreadthSnapshot(rawRows);
+}
 
-  const rows: ParsedRow[] = rawRows.map((raw: any): ParsedRow | null => {
-    const symbol = String(raw.symbol || '').trim().toUpperCase();
-    const name = String(raw.name || '').replace(/\s+/g, ' ').trim();
-    const priceUsd = parseNumber(raw.lastsale);
-    const changePct = parseNumber(raw.pctchange);
+export class MarketBreadthEvidenceError extends Error {}
+
+/** Normalize one source cross-section without inventing flat stocks or volume. */
+export function buildMarketBreadthSnapshot(rawRows: unknown): MarketBreadthSnapshot {
+  if (!Array.isArray(rawRows)) throw new MarketBreadthEvidenceError('来源没有返回有效的市场宽度数据。');
+  const parsed: ParsedRow[] = [];
+  let invalid = 0;
+  for (const raw of rawRows) {
+    const symbol = typeof raw?.symbol === 'string' ? raw.symbol.trim().toUpperCase() : '';
+    const name = typeof raw?.name === 'string' ? raw.name.replace(/\s+/g, ' ').trim() : '';
+    const priceUsd = parseNumber(raw?.lastsale), changePct = parseNumber(raw?.pctchange);
+    if (!/^[A-Z0-9][A-Z0-9.\-^]{0,19}$/.test(symbol) || !name || !Number.isFinite(priceUsd) ||
+        priceUsd <= 0 || !Number.isFinite(changePct) || changePct < -100) {
+      invalid++;
+      continue;
+    }
     const volume = parseNumber(raw.volume);
-    if (!symbol || !name || !Number.isFinite(priceUsd) || !Number.isFinite(changePct)) return null;
-    return {
-      symbol,
-      name,
-      priceUsd,
-      changePct,
-      volume: Number.isFinite(volume) ? volume : 0,
+    parsed.push({
+      symbol, name, priceUsd, changePct,
+      volume: Number.isFinite(volume) && volume >= 0 ? volume : null,
       marketCapUsd: parseMarketCap(raw.marketCap),
-      sector: String(raw.sector || 'Unclassified').trim() || 'Unclassified',
-    };
-  }).filter((row): row is ParsedRow => row !== null);
-
-  if (rows.length < 500) throw new Error('Nasdaq 市场宽度记录不足');
-
+      sector: typeof raw.sector === 'string' && raw.sector.trim() ? raw.sector.trim() : 'Unclassified',
+    });
+  }
+  const symbolCounts = new Map<string, number>();
+  for (const row of parsed) symbolCounts.set(row.symbol, (symbolCounts.get(row.symbol) ?? 0) + 1);
+  const rows = parsed.filter(row => symbolCounts.get(row.symbol) === 1);
+  if (rows.length < 500) throw new MarketBreadthEvidenceError('Nasdaq 市场宽度有效样本不足：' + rows.length + ' 家，至少需要 500 家。');
+  const coverage = {
+    received: rawRows.length, invalid, duplicateRows: parsed.length - rows.length,
+    missingVolume: rows.filter(row => row.volume === null).length,
+    missingMarketCap: rows.filter(row => row.marketCapUsd === null).length,
+  };
   const changes = rows.map(row => row.changePct);
   const advancers = rows.filter(row => row.changePct > 0).length;
   const decliners = rows.filter(row => row.changePct < 0).length;
@@ -299,8 +316,8 @@ async function requestSnapshot(): Promise<MarketBreadthSnapshot> {
     { labelZh: '小市值 <$2B', rows: rows.filter(row => (row.marketCapUsd ?? -1) >= 0 && (row.marketCapUsd ?? -1) < 2_000_000_000) },
   ].map(group => makeGroup(group.labelZh, group.rows));
 
-  const liquid = rows.filter(row => row.volume >= 250_000 && (row.marketCapUsd ?? 0) >= 500_000_000);
-  const toRow = (row: ParsedRow): MarketBreadthRow => ({
+  const liquid = rows.filter((row): row is ParsedRow & {volume:number} => row.volume !== null && row.volume >= 250_000 && (row.marketCapUsd ?? 0) >= 500_000_000);
+  const toRow = (row: ParsedRow & {volume:number}): MarketBreadthRow => ({
     symbol: row.symbol,
     name: row.name,
     priceUsd: row.priceUsd,
@@ -332,11 +349,13 @@ async function requestSnapshot(): Promise<MarketBreadthSnapshot> {
     advancersPct: round(advancersPct, 1),
     declinersPct: round(declinersPct, 1),
     advanceDeclineRatio: decliners ? round(advancers / decliners) : advancers,
+    advanceDeclineRatioAvailable: decliners > 0,
     averageChangePct: round(avgChange),
     medianChangePct: round(median(changes)),
     strongAdvancersPct: round(strongAdvancersPct, 1),
     strongDeclinersPct: round(strongDeclinersPct, 1),
-    totalVolume: rows.reduce((sum, row) => sum + row.volume, 0),
+    totalVolume: rows.reduce((sum, row) => sum + (row.volume ?? 0), 0),
+    coverage,
     returnComparison: summarizeBreadthReturns(rows),
     sectors,
     leadingSectors: sectors.slice(0, 5),

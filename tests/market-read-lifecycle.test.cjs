@@ -5,7 +5,7 @@ function fixture(){
  const elements=new Map(['bn-depth','bn-trades','bn-candlestick','bn-chart-title','forecast-lab-panel'].map(id=>[id,{innerHTML:'initial '+id,textContent:'',isConnected:true}])),requests=[],draws=[],notes=[];
  const document=Object.assign(new EventTarget(),{hidden:false,getElementById:id=>elements.get(id)||null}),window=Object.assign(new EventTarget(),{MoneyLiveKline:{stop(){},sync(){notes.push('sync');},note:(...args)=>notes.push(args)}});
  const context={document,window,AbortController,performance,Date,console,activeMarketScope:'crypto',activeWorkspaceId:'crypto-quotes',marketScopeRequestEpoch:1,bnCurrentSymbol:'AAAUSDT',bnCurrentInterval:'5m',bnKlineData:[],bnKlineController:null,bnDepthController:null,bnTradesController:null,bnKlineRequestRevision:0,bnKlineContextRevision:0,currentForecastLabController:null,forecastLabLoading:false,
-  fetch:(url,options={})=>new Promise((resolve,reject)=>requests.push({url,options,resolve,reject})),drawDepthChart:(...args)=>draws.push(['depth',...args]),drawCandles:(...args)=>draws.push(['candles',...args]),radarEscape:String,renderForecastLab:data=>'rendered '+data.id,loadAlertsForChart:async()=>{},marketScopeRequestToken:()=>({scope:context.activeMarketScope,epoch:context.marketScopeRequestEpoch}),isCurrentMarketScopeToken:token=>token.scope===context.activeMarketScope&&token.epoch===context.marketScopeRequestEpoch};
+  abortMarketBreadth:()=>{},fetch:(url,options={})=>new Promise((resolve,reject)=>requests.push({url,options,resolve,reject})),drawDepthChart:(...args)=>draws.push(['depth',...args]),drawCandles:(...args)=>draws.push(['candles',...args]),radarEscape:String,renderForecastLab:data=>'rendered '+data.id,loadAlertsForChart:async()=>{},marketScopeRequestToken:()=>({scope:context.activeMarketScope,epoch:context.marketScopeRequestEpoch}),isCurrentMarketScopeToken:token=>token.scope===context.activeMarketScope&&token.epoch===context.marketScopeRequestEpoch};
  for(const name of declarations.get('abortMarketScopedRequests').matchAll(/(\w+)\?\.abort\(/g))context[name[1]]??=null;
  vm.createContext(context);
  for(const name of ['abortQuoteAndForecastReads','bindQuoteAndForecastReadLifecycle','abortMarketScopedRequests','loadBinanceDepth','loadBinanceTrades','loadBinanceKlines','loadForecastLab'])if(declarations.has(name))vm.runInContext(declarations.get(name),context);
@@ -49,7 +49,7 @@ function stockLibraryFixture(){
   clearTimeout:id=>timers.delete(id),
   fetch:(url,options)=>new Promise((resolve,reject)=>requests.push({url,options,resolve,reject})),
   marketScopeRequestToken:()=>c.token,isCurrentMarketScopeToken:token=>token===c.token};
- c.abortQuoteAndForecastReads=()=>{};
+ c.abortQuoteAndForecastReads=()=>{}; c.abortMarketBreadth=()=>{};
  for(const match of declarations.get('abortMarketScopedRequests').matchAll(/(\w+)\?\.abort\(/g))c[match[1]]=null;
  vm.createContext(c);
  for(const name of ['stockLibrarySearchDebounce','loadStockLibrarySearch','abortMarketScopedRequests'])vm.runInContext(declarations.get(name),c);
@@ -83,4 +83,25 @@ test('switching markets cancels the stock library search before a late response 
  assert.equal(f.requests[0].options.signal?.aborted,true);
  assert.equal(f.output.innerHTML,'');
  f.reply(f.requests[0],'AAPL');await pending;assert.equal(f.output.innerHTML,'');
+});
+
+test('breadth retry replaces a source failure and cancellation keeps late responses out',async()=>{
+ const output={innerHTML:'',attrs:{},setAttribute(k,v){this.attrs[k]=v;}},status={textContent:''},requests=[],draws=[],timers=new Map();let seq=0;
+ const c={marketBreadthController:null,AbortController,Date,document:{getElementById:id=>id==='market-breadth-radar'?output:status},
+  fetch:(url,options)=>new Promise(resolve=>requests.push({options,resolve})),renderMarketBreadth:value=>draws.push(value),
+  setTimeout:(fn,ms)=>{timers.set(++seq,{fn,ms});return seq;},clearTimeout:id=>timers.delete(id)};
+ vm.createContext(c);
+ for(const name of ['abortMarketBreadth','loadMarketBreadth'])vm.runInContext(declarations.get(name),c);
+ const reply=(n,ok,json)=>requests[n].resolve({ok,json:async()=>json});
+ let pending=c.loadMarketBreadth();
+ reply(0,false,{success:false,reason:'有效样本不足'});await pending;
+ assert.equal(status.textContent,'有效样本不足');assert.match(output.innerHTML,/重试市场宽度/);assert.equal(output.attrs['aria-busy'],'false');
+ pending=c.loadMarketBreadth();const confirmed={generatedAt:'2026-11-27T00:00:00Z'};
+ reply(1,true,{success:true,data:confirmed});await pending;
+ assert.deepEqual(draws,[confirmed]);assert.match(status.textContent,/快照生成于/);
+ pending=c.loadMarketBreadth();
+ const deadline=[...timers.values()].find(task=>task.ms===28_000);assert.ok(deadline);deadline.fn();
+ assert.equal(requests[2].options.signal.aborted,true);assert.match(status.textContent,/请求超时/);
+ reply(2,true,{success:true,data:{generatedAt:'2026-11-26T00:00:00Z'}});await pending;
+ assert.deepEqual(draws,[confirmed]);assert.match(output.innerHTML,/重试市场宽度/);
 });

@@ -444,3 +444,7 @@ html[data-mm-density="wide"] .workspace-main { padding-inline: clamp(18px,2vw,38
 #saved-strategy-signals li { margin-block: 8px; }
 #saved-strategy-signals li p { margin-block: 4px; }
 #saved-strategy-signals .mm-sealed-signal-evidence p { color: var(--text-secondary); font-size: .8125rem; line-height: 1.5; }
+
+#market-breadth-updated:not(:empty) { margin-block: 0 8px; color: var(--text-secondary); }
+#market-breadth-radar > button { min-height: 44px; }
+#market-breadth-radar .market-breadth-empty { font-size: .75rem; color: var(--text-secondary); padding: 8px 0; }

@@ -342,7 +342,10 @@ async function main() {
       }
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(payload) });
     });
-    await page.route('**/api/stock/market-breadth', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, data: { generatedAt: '2026-09-29T01:00:00.000Z', source:'Browser acceptance fixture, not live', advancersPct:50,declinersPct:50,advanceDeclineRatio:1,medianChangePct:1.05,strongAdvancersPct:0,strongDeclinersPct:0,totalVolume:20,totalCount:2,capGroups:[],leadingSectors:[],laggingSectors:[],signal:'mixed',signalZh:'测试快照',adviceZh:'Browser acceptance fixture',regimeBoost:0,confidence:0, gainers: [{ symbol: 'SNDK', name: 'Fixture Semiconductor', changePct: 4.2,priceUsd:100,volume:10 }], losers: [{ symbol: 'TEST', name: 'Fixture Test Inc.', changePct: -2.1,priceUsd:100,volume:10 }] } }) }));
+    let breadthFailure=false;
+    await page.route('**/api/stock/market-breadth', route => breadthFailure
+      ? route.fulfill({status:503,json:{success:false,data:null,reason:'Nasdaq 市场宽度有效样本不足：49 家，至少需要 500 家。'}})
+      : route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, data: { generatedAt: '2026-09-29T01:00:00.000Z', source:'Browser acceptance fixture, not live', advancersPct:50,declinersPct:50,advanceDeclineRatio:1,medianChangePct:1.05,strongAdvancersPct:0,strongDeclinersPct:0,totalVolume:20,totalCount:2,coverage:{received:4,invalid:2,duplicateRows:0,missingVolume:1,missingMarketCap:1},capGroups:[],leadingSectors:[],laggingSectors:[],signal:'mixed',signalZh:'测试快照',adviceZh:'Browser acceptance fixture',regimeBoost:0,confidence:0, gainers: [{ symbol: 'SNDK', name: 'Fixture Semiconductor', changePct: 4.2,priceUsd:100,volume:10 }], losers: [{ symbol: 'TEST', name: 'Fixture Test Inc.', changePct: -2.1,priceUsd:100,volume:10 }] } }) }));
     await page.route('**/api/workspace/watchlist**', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, groups: [{ id: 'watchlist', label: '我的自选', items: [{ instrumentId: 'stock:us:FIX', title: 'Fixture Watchlist' }] }] }) }));
     await page.route('**/api/backtest/preflight**', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
       success: preflightReady, market: 'stocks', instrument: 'AAPL', timeframe: '1d', dataStatus: preflightReady ? 'ready' : 'insufficient',
@@ -900,6 +903,23 @@ async function main() {
     const searchResults = page.locator('#stock-library-search-results .stock-library-search-result');
     await searchResults.filter({hasText:'Fixture Semiconductor'}).click();
     assert.match(await page.locator('#stock-chart-title').innerText(), /SNDK/i);
+    breadthFailure=true;
+    const beforeBreadthViewport=page.viewportSize();
+    await page.setViewportSize({width:390,height:850});
+    await page.evaluate(()=>openWorkspace('breadth'));
+    const breadthStatus=page.locator('#market-breadth-updated');
+    await breadthStatus.filter({hasText:'有效样本不足'}).waitFor();
+    const breadthRetry=page.getByRole('button',{name:'重试市场宽度'});
+    await breadthRetry.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
+    assert.ok(await breadthRetry.evaluate(el=>{const b=el.getBoundingClientRect();return el.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2));}));
+    breadthFailure=false;
+    await breadthRetry.click();
+    await breadthStatus.filter({hasText:'快照生成于'}).waitFor();
+    await page.getByText(/缺成交量 1 家，缺市值 1 家/).waitFor();
+    assert.equal(await page.getByText('当前快照没有板块样本。',{exact:true}).count(),2);
+    await page.screenshot({path:path.join(isolatedDataDir,'breadth-retry-390.png')});
+    await page.setViewportSize(beforeBreadthViewport);
+    await page.evaluate(()=>openWorkspace('stock-quotes'));
     await page.evaluate(() => renderEventStudyResult({
       market: 'stocks', instrument: 'SNDK', title: 'Quarterly earnings', eventAt: '2026-09-01T00:00:00.000Z',
       eventBar: { close: 100 }, window: { length: 21 }, rawReturnPct: 1.2, mfePct: 2.4, maePct: -0.8, recoveryBars: 4,
@@ -1036,7 +1056,7 @@ async function main() {
     }
     assert.equal(await page.evaluate(()=>!!window.mmPreferenceJournal),true,'owner preference history is installed after authentication');
     const layoutAudit=[];
-    for (const [scope,workspace] of [['overview','overview'],['stocks','stock-quotes'],['options','option-chain'],['crypto','crypto-quotes'],['prediction','prediction-radar'],['stocks','events'],['stocks','screener'],['stocks','risk'],['stocks','decision-intelligence'],['stocks','research-lab'],['stocks','action-center'],['stocks','paper'],['stocks','settings']]) {
+    for (const [scope,workspace] of [['overview','overview'],['stocks','stock-quotes'],['options','option-chain'],['crypto','crypto-quotes'],['prediction','prediction-radar'],['stocks','events'],['stocks','breadth'],['stocks','screener'],['stocks','risk'],['stocks','decision-intelligence'],['stocks','research-lab'],['stocks','action-center'],['stocks','paper'],['stocks','settings']]) {
       await page.evaluate(([scope,workspace])=>{setMarketScope(scope,{openTab:false});if(workspace==='settings')showTab('settings');else openWorkspace(workspace);},[scope,workspace]);
       for(const theme of ['light','dark','money']) for(const width of [375,390,1003,1440]) {
         await page.setViewportSize({width,height:900});
