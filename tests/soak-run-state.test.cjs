@@ -5,7 +5,8 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
-const {spawn}=require('node:child_process');
+const {execFileSync,spawn}=require('node:child_process');
+const {setTimeout:delay}=require('node:timers/promises');
 const state=require('../scripts/lib/soak-run-state.cjs');
 
 test('a live child with matching OS start identity and fresh signed heartbeat is running',async()=>{
@@ -124,4 +125,72 @@ test('finishRun rejects a passed report after the last heartbeat ages beyond fiv
  const run=state.createRun({runId:id,pid:process.pid,processIdentity:identity,startedAt:base,heartbeatAt:base,monotonicAt:mono,logPath:'stale-finish.ndjson',requestedMinutes:1,requestedCycles:3});state.writeRun(dir,run);state.heartbeat(dir,id,{now:base,monotonicNow:mono,identity,stage:'measurement',phase:'sample',measurementStartedAt:new Date(base).toISOString(),measuredElapsedMs:0});state.heartbeat(dir,id,{now:base+60000,monotonicNow:mono+60000,identity,measuredElapsedMs:60000});
  const sample=measuredMs=>({measuredMs,nodes:100,listeners:10,documents:1,heapBytes:1024,pendingRequests:0}),report={status:'passed',runId:id,requestedMinutes:1,requestedCycles:3,completedCycles:3,measurementStartedAt:new Date(base).toISOString(),measuredElapsedMs:60000,measurements:[sample(0),sample(30000),sample(60000)],buildFingerprint:'a'.repeat(64),buildInfo:{commit:'b'.repeat(40)},continuousAcceptance:{status:'passed',requiredMs:60000},publicSourceAcceptance:{status:'passed'}};
  try{assert.throws(()=>state.finishRun(dir,id,'passed',null,report),/five minutes/i);assert.equal(state.inspectRun(dir,id,{now}).status,'interrupted');}finally{fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+test('the run identity binds the duration and filename instead of trusting unrelated signed metadata',()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'soak-identity-closure-')),id='30000000-0000-4000-8000-000000000030',foreign='30000000-0000-4000-8000-000000000031';
+ const now=Date.now(),identity='isolated-process-start';
+ try{
+  const row=state.createRun({runId:id,pid:process.pid,processIdentity:identity,startedAt:now,heartbeatAt:now,logPath:'isolated.log',requestedMinutes:1440,requestedCycles:3});
+  assert.equal(state.classifyRun({...row,requestedMinutes:1},{now,identity}).status,'interrupted');
+  const target=state.writeRun(dir,row);
+  fs.copyFileSync(target,path.join(dir,'runs',foreign+'.json'));
+  const result=state.inspectRun(dir,foreign,{now,identity});
+  assert.equal(result.status,'interrupted');
+  assert.match(result.reason,/run id/i);
+  assert.equal(JSON.parse(fs.readFileSync(target)).runId,id);
+ }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+test('a current descriptor proves its fixed build, launch identity and live heartbeat without reviving a legacy run',()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'soak-descriptor-closure-')),id='30000000-0000-4000-8000-000000000032';
+ try{
+  const {readBuildIdentity}=require('../scripts/soak-supervisor.cjs'),dist=path.join(dir,'dist');fs.mkdirSync(dist);
+  fs.writeFileSync(path.join(dist,'build-info.json'),JSON.stringify({commit:'b'.repeat(40)}));
+  const build=readBuildIdentity(dir),logPath=path.join(dir,'runs',id,'supervisor.log');
+  const row=state.createRun({runId:id,pid:process.pid,processIdentity:state.processIdentity(process.pid),logPath,requestedMinutes:1440,requestedCycles:3,
+   profile:'isolated-fixed-build',expectedBuildCommit:build.commit,expectedBuildFingerprint:build.fingerprint,buildRoot:dir});
+  state.writeRun(dir,row);
+  const file=path.join(dir,'launch.json'),descriptor={schema:2,runId:id,pid:row.pid,processIdentity:row.processIdentity,
+   launchSignature:row.signature,clean:dir,supervisorDir:dir,commit:build.commit,buildFingerprint:build.fingerprint};
+  fs.writeFileSync(file,JSON.stringify(descriptor));
+  const inspected=inspectDescriptor(file);assert.equal(inspected.status,'running');assert.equal(inspected.runId,id);
+  assert.equal(inspected.buildFingerprint,build.fingerprint);assert.equal(inspected.stage,'warming');
+  fs.writeFileSync(file,JSON.stringify({...descriptor,launchSignature:'0'.repeat(64)}));
+  assert.match(inspectDescriptor(file).reason,/does not match/i);
+  fs.writeFileSync(file,JSON.stringify(descriptor));
+  fs.writeFileSync(path.join(dist,'asset.js.br'),'changed');
+  assert.match(inspectDescriptor(file).reason,/build fingerprint/i);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir,'runs',id+'.json'))).status,'warming','a failed descriptor check preserves the supervised record');
+ }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+test('start emits a usable descriptor and a failing isolated worker preserves its measured heartbeat',async()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'mm-soak-launch-')),scripts=path.join(root,'scripts');
+ const dir=path.join(root,'evidence'),descriptorFile=path.join(root,'descriptor.json');
+ const supervisor=path.join(scripts,'soak-supervisor.cjs');
+ try{
+  fs.mkdirSync(scripts);fs.mkdirSync(path.join(root,'dist'));
+  fs.cpSync(path.resolve(__dirname,'../scripts/lib'),path.join(scripts,'lib'),{recursive:true});
+  fs.copyFileSync(require.resolve('../scripts/soak-supervisor.cjs'),supervisor);
+  fs.writeFileSync(path.join(root,'dist','build-info.json'),JSON.stringify({commit:'a'.repeat(40)}));
+  fs.writeFileSync(path.join(scripts,'long-session-smoke.cjs'),`
+   if (process.env.MONEYMONEY_SOAK_WARMUP_SECONDS !== '120') process.exit(18);
+   process.send({type:'soak-heartbeat',runId:process.env.MONEYMONEY_SOAK_RUN_ID,stage:'measurement',
+    phase:'sample',measurementStartedAt:new Date().toISOString(),measuredElapsedMs:0},()=>process.exit(17));
+  `);
+  const launch=JSON.parse(execFileSync(process.execPath,[supervisor,'start','--dir',dir],{encoding:'utf8',timeout:15000}));
+  fs.writeFileSync(descriptorFile,JSON.stringify(launch));
+  assert.equal(launch.schema,2);assert.equal(launch.clean,root);assert.equal(launch.supervisorDir,dir);
+  let record;
+  for(let i=0;i<100;i++){
+   record=state.readRun(dir,launch.runId);
+   if(record.status==='failed')break;
+   await delay(100);
+  }
+  const observed=inspectDescriptor(descriptorFile);
+  assert.equal(observed.status,'failed');assert.match(observed.reason,/exited 17/);
+  assert.equal(observed.stage,'measurement');assert.ok(observed.measurementStartedAt);
+  assert.equal(observed.elapsedMs,0);assert.equal(record.requestedMinutes,1440);
+ }finally{fs.rmSync(root,{recursive:true,force:true,maxRetries:6,retryDelay:200});}
 });
