@@ -152,18 +152,19 @@ function normalizeBook(input:unknown,frameAt:string):ReplayOrderBook|undefined{
 export class MarketReplayStore {
  constructor(private state:State,private deps:Dependencies,private now=Date.now){}
  private index(){if(!this.state.health.ok)throw Error('回放状态库不可用');const rows=this.state.get<string[]>('market-replay:index:v1')||[];if(!Array.isArray(rows)||rows.length>100||rows.some(id=>!/^replay_[a-f0-9]{64}$/.test(id)))throw Error('回放目录不可核验');return rows;}
- private read(id:string):Row {
+ private read(id:string,market?:MarketId):Row {
   this.index();
   if(!/^replay_[a-f0-9]{64}$/.test(id))throw Error('回放ID无效');
   const row=this.state.get<Row>('market-replay:'+id);
   if(!row||row.id!==id||digest(row.manifest)!==row.manifestHash||digest(row.frames)!==row.manifest.framesHash||digest(row.decisions)!==row.manifest.decisionsHash||!Array.isArray(row.executions)||!Number.isSafeInteger(row.cursor)||row.cursor<0||row.cursor>=row.frames.length||!markets.includes(row.manifest.market))throw Error('回放清单、帧或决策Hash不可核验');
+  if(market!==undefined&&row.manifest.market!==market)throw Error('回放市场上下文不匹配');
   if(row.frames.some((frame,index)=>!markets.includes(row.manifest.market)||!Number.isFinite(timestamp(frame.observedAt))||!Number.isFinite(timestamp(frame.publishedAt))||timestamp(frame.publishedAt)>timestamp(row.manifest.asOf)||timestamp(frame.observedAt)>timestamp(row.manifest.asOf)||!frame.source||!/^[a-f0-9]{64}$/.test(frame.contentHash)||contentHash({...frame,contentHash:undefined})!==frame.contentHash||index>0&&timestamp(frame.observedAt)<timestamp(row.frames[index-1].observedAt)))throw Error('回放帧身份、时间、顺序或内容Hash不可核验');
   if(row.decisions.some(decision=>!['manual','rule','saved-ai'].includes(decision.source)||!['up','down','flat','yes','no','hold'].includes(decision.direction)||timestamp(decision.availableAt)>timestamp(row.manifest.asOf)||decision.contentHash!==digest({...decision,contentHash:undefined})))throw Error('回放决策来源、时间或Hash不可核验');
   for(const execution of row.executions){const {hash,...payload}=execution;if(hash!==digest(payload)||!row.frames.some(frame=>frame.id===execution.frameId))throw Error('回放执行评估Hash不可核验');}
   return structuredClone(row);
  }
  private save(row:Row,action:string){row.revision++;row.updatedAt=this.now();this.state.set('market-replay:'+row.id,row);this.state.appendAudit({id:randomUUID(),at:new Date(this.now()).toISOString(),action:'market-replay-'+action,detail:JSON.stringify({id:row.id,market:row.manifest.market,revision:row.revision,manifestHash:row.manifestHash,cursor:row.cursor})});return this.view(row.id);}
- private writable(id:string,revision:number){const row=this.read(id);if(row.revision!==revision)throw Error('回放版本已变化，请重新读取');if(row.status!=='active')throw Error('回放当前不可逐步推进');return row;}
+ private writable(id:string,revision:number,market?:MarketId){const row=this.read(id,market);if(row.revision!==revision)throw Error('回放版本已变化，请重新读取');if(row.status!=='active')throw Error('回放当前不可逐步推进');return row;}
  private frozenDecision(input:NonNullable<MarketReplayInput['decisions']>[number],market:MarketId,instrument:string,asOf:number):ReplayDecision{
   if(!input||!['manual','rule','saved-ai'].includes(input.source)||!['up','down','flat','yes','no','hold'].includes(input.direction))throw Error('回放决策来源或方向无效');
   let availableAt=timestamp(input.availableAt);if(!Number.isFinite(availableAt)||availableAt>asOf)throw Error('回放决策来自未来');
@@ -196,8 +197,8 @@ export class MarketReplayStore {
   if(!markets.includes(market as MarketId))throw Error('市场无效');
   return this.index().map(id=>this.read(id)).filter(row=>row.manifest.market===market).map(row=>({id:row.id,market:row.manifest.market,instrument:row.manifest.instrument,status:row.status,revision:row.revision,cursor:row.cursor,totalFrames:row.frames.length,manifestHash:row.manifestHash,updatedAt:row.updatedAt}));
  }
- view(id:string){
-  const row=this.read(id),visible=row.confirmedAt===undefined?[]:row.frames.slice(0,row.cursor+1),current=visible.at(-1)||null;
+ view(id:string,market?:MarketId){
+  const row=this.read(id,market),visible=row.confirmedAt===undefined?[]:row.frames.slice(0,row.cursor+1),current=visible.at(-1)||null;
   const visibleDecisionIds=new Set(visible.map(frame=>frame.id));
   const decisions=row.decisions.filter(decision=>row.confirmedAt!==undefined&&timestamp(decision.availableAt)<=timestamp(current?.observedAt||0)&&decision.evidenceRefs.every(ref=>visibleDecisionIds.has(ref)));
   return {id:row.id,market:row.manifest.market,instrument:row.manifest.instrument,asOf:row.manifest.asOf,availability:row.manifest.availability,source:row.manifest.source,
@@ -246,12 +247,12 @@ export class MarketReplayStore {
     return this.save(row,'preview');
   });
  }
- confirm(id:string,revision:number,hash:string,ack:boolean){return this.state.transaction(()=>{const row=this.read(id);if(row.status!=='preview'||row.revision!==revision||row.manifestHash!==hash||ack!==true)throw Error('需要有效预览版本及明确确认');row.status='active';row.confirmedAt=this.now();return this.save(row,'confirm');});}
- advance(id:string,revision:number){return this.state.transaction(()=>{const row=this.writable(id,revision);if(row.cursor>=row.frames.length-1)throw Error('已揭示全部回放帧');row.cursor++;if(row.cursor===row.frames.length-1)row.status='completed';return this.save(row,'advance');});}
- control(id:string,revision:number,action:string){return this.state.transaction(()=>{const row=this.read(id);if(row.revision!==revision||!['pause','resume','stop'].includes(action)||action==='pause'&&row.status!=='active'||action==='resume'&&row.status!=='paused'||action==='stop'&&!['preview','active','paused'].includes(row.status))throw Error('回放版本或状态不允许操作');row.status=action==='pause'?'paused':action==='resume'?'active':'stopped';return this.save(row,action);});}
- executionCheck(id:string,revision:number,input:{frameId:string;side:string;quantity:number;limitPrice?:number}){
+ confirm(id:string,revision:number,hash:string,ack:boolean,market?:MarketId){return this.state.transaction(()=>{const row=this.read(id,market);if(row.status!=='preview'||row.revision!==revision||row.manifestHash!==hash||ack!==true)throw Error('需要有效预览版本及明确确认');row.status='active';row.confirmedAt=this.now();return this.save(row,'confirm');});}
+ advance(id:string,revision:number,market?:MarketId){return this.state.transaction(()=>{const row=this.writable(id,revision,market);if(row.cursor>=row.frames.length-1)throw Error('已揭示全部回放帧');row.cursor++;if(row.cursor===row.frames.length-1)row.status='completed';return this.save(row,'advance');});}
+ control(id:string,revision:number,action:string,market?:MarketId){return this.state.transaction(()=>{const row=this.read(id,market);if(row.revision!==revision||!['pause','resume','stop'].includes(action)||action==='pause'&&row.status!=='active'||action==='resume'&&row.status!=='paused'||action==='stop'&&!['preview','active','paused'].includes(row.status))throw Error('回放版本或状态不允许操作');row.status=action==='pause'?'paused':action==='resume'?'active':'stopped';return this.save(row,action);});}
+ executionCheck(id:string,revision:number,input:{frameId:string;side:string;quantity:number;limitPrice?:number},market?:MarketId){
   return this.state.transaction(()=>{
-    const row=this.read(id);if(row.revision!==revision||row.status!=='active')throw Error('回放版本或状态不允许成交检查');
+    const row=this.read(id,market);if(row.revision!==revision||row.status!=='active')throw Error('回放版本或状态不允许成交检查');
     if(!input||Object.keys(input).some(key=>!['frameId','side','quantity','limitPrice'].includes(key))||!['buy','sell'].includes(input.side)||!Number.isSafeInteger(input.quantity)||input.quantity<1||input.quantity>1_000_000||input.limitPrice!==undefined&&(!Number.isFinite(input.limitPrice)||input.limitPrice<=0))throw Error('成交检查参数无效');
     const frame=row.frames.slice(0,row.cursor+1).find(item=>item.id===input.frameId);if(!frame)throw Error('成交检查帧尚未揭示或不存在');
     let status:StoredExecutionEvaluation['status']='unavailable',reason='当前帧没有可核验盘口，拒绝推演成交',referencePrice:number|null=null;
