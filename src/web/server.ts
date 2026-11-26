@@ -69,6 +69,8 @@ import {BlindSessionStore} from '../features/blind-sessions';
 import {createBlindSessionRouter} from './blind-session-routes';
 import {MarketReplayStore} from '../features/market-replay';
 import {createMarketReplayRouter} from './market-replay-routes';
+import {ReplayBookmarkStore} from '../features/replay-bookmark-store';
+import {createReplayBookmarkRouter} from './replay-bookmark-routes';
 import { createDecisionTrainingRouter } from './decision-training-routes';
 import { DecisionTrainingStore } from '../features/decision-training-store';
 import { previewDecisionTrainingCase } from '../features/decision-training-case';
@@ -648,6 +650,9 @@ const marketReplayStore=new MarketReplayStore(stateStore,{
  loadBars:input=>dataLakeCatalog.queryBarsAsOf({...input,timeframe:'1d'}),
 });
 app.use('/api/research/market-replays',createMarketReplayRouter(marketReplayStore,verifyCsrfRequest));
+app.use('/api/research/replay-bookmarks',createReplayBookmarkRouter({
+ store:new ReplayBookmarkStore(stateStore,id=>marketReplayStore.view(id)),adminOnly,csrfValid:verifyCsrfRequest,
+}));
 const decisionTrainingStore=new DecisionTrainingStore(stateStore,input=>previewDecisionTrainingCase(input,{
   blind:id=>blindSessionStore.view(id),journal:id=>decisionIntelligenceStore.getDecision(id),replay:id=>marketReplayStore.view(id),
 }));

@@ -40,8 +40,54 @@ async function main(){
   const preview=await previewResponse.json();assert.equal(previewResponse.status(),200,JSON.stringify(preview));assert.equal(preview.data.status,'preview');
   page.once('dialog',dialog=>dialog.accept());const [confirmResponse]=await Promise.all([page.waitForResponse(response=>response.url().includes('/api/research/market-replays/')&&response.url().endsWith('/confirm')),replay.getByRole('button',{name:'确认回放预览',exact:true}).click()]);
   const confirmed=await confirmResponse.json();assert.equal(confirmed.data.status,'active');
+  const bookmarkPanel=page.locator('#saved-replay-bookmarks'), bookmarkApi=base+'/api/research/replay-bookmarks';
+  await bookmarkPanel.locator(':scope > summary').click();
+  await bookmarkPanel.getByRole('button',{name:'读取本市场回放与书签',exact:true}).click();
+  await bookmarkPanel.getByLabel('原回放').selectOption(confirmed.data.id);
+  await bookmarkPanel.getByRole('button',{name:'读取已揭示帧',exact:true}).click();
+  await bookmarkPanel.getByText('已读取 1 个已揭示的帧。',{exact:true}).waitFor();
+  assert.equal(await bookmarkPanel.getByLabel('固定帧').inputValue(),confirmed.data.current.id);
+  assert.equal(await bookmarkPanel.getByLabel('固定帧').locator('option').count(),2);
+  await bookmarkPanel.getByLabel('书签名称').fill('隔离固定首帧');
+  await bookmarkPanel.getByLabel('研究批注').fill('这条书签只打开原帧。');
+  page.once('dialog',dialog=>dialog.dismiss());await bookmarkPanel.getByRole('button',{name:'预览回放书签'}).click();
+  await bookmarkPanel.getByText('已取消，未保存。',{exact:true}).waitFor();
+  const emptyBookmarks=await page.request.get(bookmarkApi+'?market=stocks');
+  assert.deepEqual((await emptyBookmarks.json()).data,[]);
+  page.once('dialog',dialog=>dialog.accept());await bookmarkPanel.getByRole('button',{name:'预览回放书签'}).click();
+  await bookmarkPanel.getByText('已保存固定回放书签。',{exact:true}).waitFor();
+  const bookmarkId=await bookmarkPanel.getByLabel('已保存的回放书签').inputValue();
+  const bookmarkHref=await bookmarkPanel.getByRole('link',{name:'回到这个固定帧'}).getAttribute('href');
+  assert.equal((await page.request.post(bookmarkApi+'/preview',{data:{}})).status(),403);
+  assert.equal((await page.request.get(bookmarkApi+'/'+bookmarkId+'?market=crypto')).status(),404);
   let advancedReplay;
   for(let index=0;index<2;index++){const [advanceResponse]=await Promise.all([page.waitForResponse(response=>response.url().endsWith('/advance')),replay.getByRole('button',{name:'推进一帧',exact:true}).click()]);advancedReplay=await advanceResponse.json();}
+  const bookmarkContext=await browser.newContext({viewport:{width:390,height:844},hasTouch:true,storageState:await context.storageState(),serviceWorkers:'block'});
+  const bookmarkPage=await bookmarkContext.newPage();bookmarkPage.on('pageerror',error=>errors.push(error.message));
+  await bookmarkPage.goto(base+bookmarkHref);
+  const restored=bookmarkPage.locator('#saved-replay-bookmarks');
+  await restored.getByRole('heading',{name:'隔离固定首帧'}).waitFor();
+  const frameFields=restored.getByText('查看保存的帧字段',{exact:true});
+  await frameFields.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
+  assert.ok(await frameFields.evaluate(el=>{const r=el.getBoundingClientRect(),hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return hit===el||el.contains(hit);}));
+  await frameFields.tap();
+  const pinned=await bookmarkPage.request.get(bookmarkApi+'/'+bookmarkId+'?market=stocks');
+  assert.match(pinned.headers()['cache-control'],/no-store/);
+  assert.equal((await pinned.json()).data.frame.contentHash,confirmed.data.current.contentHash);
+  const currentReplay=await bookmarkPage.request.get(base+'/api/research/market-replays/'+confirmed.data.id+'?market=stocks');
+  assert.equal((await currentReplay.json()).data.revision,advancedReplay.data.revision);
+  for(const theme of ['light','dark','money'])for(const width of [375,390,1003,1440]){
+   await bookmarkPage.setViewportSize({width,height:844});
+   await bookmarkPage.evaluate(t=>t==='light'?document.documentElement.removeAttribute('data-theme'):document.documentElement.setAttribute('data-theme',t),theme);
+   assert.ok(await restored.evaluate(el=>el.scrollWidth<=el.clientWidth+2),theme+' '+width);
+   if(theme==='money'&&width===390){
+    const content=restored.locator('pre');
+    assert.ok(await content.evaluate(el=>el.scrollWidth<=el.clientWidth+2),'fixed frame fields wrap within the viewport');
+    await content.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
+    await bookmarkPage.screenshot({path:path.join(dir,'saved-replay-bookmark-money-390.png')});
+   }
+  }
+  await bookmarkContext.close();
   assert.equal(advancedReplay.data.status,'completed');assert.equal(advancedReplay.data.frames.length,3);
 
   const pipeline=await section('策略滚动流水线');const [pipelineListResponse]=await Promise.all([page.waitForResponse(response=>response.url().includes('/api/research/strategy-pipelines?')),pipeline.getByRole('button',{name:'读取当前市场流水线',exact:true}).click()]);assert.equal(pipelineListResponse.status(),200);
@@ -194,6 +240,7 @@ async function main(){
   assert.equal(await guest.evaluate(()=>fetch('/api/research/portfolio-optimizer/preview?accountSource=manual-file&accountId=main&balanceId=x&market=stocks&currency=USD&maxWeightPct=50&cashReservePct=20&maxTurnoverPct=60&feeBps=5').then(response=>response.status)),403,'guest cannot read optimizer results');
   for(const route of ['/api/research/market-replays?market=stocks','/api/research/strategy-pipelines?market=stocks','/api/research/portfolio-configurations?market=stocks','/api/research/advanced/company-macro?market=stocks','/api/research/portfolio-import-ledger/versions?accountSource=manual-file&accountId=main','/api/research/portfolio-import-ledger/reconcile?accountSource=manual-file&accountId=main&before=a&after=b','/api/research/portfolio-cashflow-ledger?accountSource=manual-file&accountId=main','/api/research/portfolio-cashflow-ledger/corrections?accountSource=manual-file&accountId=main','/api/research/portfolio-cashflow-ledger/balances?accountSource=manual-file&accountId=main','/api/research/portfolio-cashflow-ledger/balances/reconcile?accountSource=manual-file&accountId=main&before=a&after=b','/api/research/portfolio-cashflow-ledger/lots?accountSource=manual-file&accountId=main','/api/research/portfolio-cashflow-ledger/lots/'+lotSaved.id+'?accountSource=manual-file&accountId=main','/api/research/portfolio-cashflow-ledger/reconcile?accountSource=manual-file&accountId=main&before=a&after=b','/api/research/portfolio-rebalancing/preview?accountSource=manual-file&accountId=main&balanceId=missing&market=stocks&currency=USD&targets=%7B%7D','/api/research/options-surface?instrument=option%3Acboe%3AAAPL&asOf=2026-01-02T00%3A00%3A00Z'])assert.equal(await guest.evaluate(url=>fetch(url).then(response=>response.status),route),403,`guest denied ${route}`);
   assert.equal(await page.request.post(base+'/api/research/market-replays/preview',{data:{market:'stocks'}}).then(response=>response.status()),403,'write endpoint rejects a request without CSRF');
+  assert.equal(await guest.evaluate(id=>fetch('/api/research/replay-bookmarks/'+id+'?market=stocks').then(response=>response.status),bookmarkId),403);
   assert.equal(await page.request.post(base+'/api/research/portfolio-cashflow-ledger/balances/preview',{data:{}}).then(response=>response.status()),403,'balance preview rejects a request without CSRF');
   assert.equal(await guest.evaluate(()=>fetch('/api/research/portfolio-cashflow-ledger/lots/preview',{method:'POST',headers:{'content-type':'application/json'},body:'{}'}).then(response=>response.status)),403,'guest cannot preview private lots');
   assert.equal(await guest.evaluate(()=>fetch('/api/research/portfolio-hedging/preview',{method:'POST',headers:{'content-type':'application/json'},body:'{}'}).then(response=>response.status)),403,'guest cannot preview private hedges');

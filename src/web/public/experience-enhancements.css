@@ -169,6 +169,13 @@ html[data-mm-density="wide"] .workspace-main { padding-inline: clamp(18px,2vw,38
 .mm-local-usage p { margin: 8px 0; color: var(--text-secondary); }
 .mm-local-usage label { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; }
 .mm-local-usage button { min-height: 44px; }
+#saved-replay-bookmarks form { display: grid; gap: 8px; margin: 12px 0; }
+#saved-replay-bookmarks label { display: grid; gap: 4px; min-width: 0; }
+#saved-replay-bookmarks select, #saved-replay-bookmarks textarea, #saved-replay-bookmarks input { width: 100%; min-width: 0; }
+#saved-replay-bookmarks button { justify-self: start; min-height: 44px; }
+#saved-replay-bookmarks [data-rb-result] { margin-top: 12px; overflow-wrap: anywhere; }
+#saved-replay-bookmarks [data-rb-result] p { margin: 5px 0; }
+#saved-replay-bookmarks pre { max-height: 16rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .mm-reconcile-list { display: grid; gap: 8px; margin-top: 10px; }
 .mm-reconcile-card { min-width: 0; padding: 10px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg-card); }
 .mm-reconcile-heading, .mm-reconcile-metrics { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 12px; }
