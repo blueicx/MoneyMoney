@@ -873,17 +873,28 @@ async function main() {
     assert.ok(Array.isArray(events.body.data));
     assert.ok(events.body.data.length || events.body.reason);
     assert.ok(events.body.data.every(item => item.instrument === `stock:us:${selected}`));
-    await page.route('**/api/stock/search?*',route=>{
+    let releaseSlowSearch;
+    const slowSearch=new Promise(resolve=>{releaseSlowSearch=resolve;});
+    await page.route('**/api/stock/search?*',async route=>{
       const query=new URL(route.request().url()).searchParams.get('q');
-      if(query==='TIMEOUTFIXTURE')return route.abort('failed');
+      if(query==='FAILFIXTURE')return route.abort('failed');
+      if(query==='SLOWFIXTURE'){
+        await slowSearch;
+        await route.abort('aborted').catch(()=>{});
+        return;
+      }
       return route.fulfill({json:{success:true,data:query==='SNDK'?[{code:'usSNDK',exchangeSymbol:'SNDK',name:'Fixture Semiconductor',market:'美股'}]:[]}});
     });
     await page.locator('#stock-library-search-input').fill('EMPTYFIXTURE');
     await page.locator('#stock-library-search-input').press('Enter');
     await page.getByText('没有找到股票结果。',{exact:true}).waitFor();
-    await page.locator('#stock-library-search-input').fill('TIMEOUTFIXTURE');
+    await page.locator('#stock-library-search-input').fill('FAILFIXTURE');
     await page.locator('#stock-library-search-input').press('Enter');
     await page.getByText('搜索暂时失败，请稍后重试。',{exact:true}).waitFor();
+    await page.locator('#stock-library-search-input').fill('SLOWFIXTURE');
+    await page.locator('#stock-library-search-input').press('Enter');
+    try { await page.getByText('搜索超时，请重试。',{exact:true}).waitFor({timeout:15_000}); }
+    finally { releaseSlowSearch(); }
     await page.locator('#stock-library-search-input').fill('SNDK');
     await page.locator('#stock-library-search-input').press('Enter');
     const searchResults = page.locator('#stock-library-search-results .stock-library-search-result');

@@ -467,3 +467,9 @@
 - 手机底栏保留原主题配色，并用主题底色阻止底下文字透出。78 组手机布局核验底栏贴合视口、控件高至少 44px、按钮未横向裁切及背景不透明。已查看 390px 研究实验室、模拟账户及设置截图。
 - 浏览器脚本固定搜索成功、空结果和传输失败三种输入；隔离守卫禁止 Node 外部 HTTP 和 curl／wget 回退。第一次前置启动错误、第二次外部搜索等待以及第一次底栏样式优先级失败均未计为通过。最终矩阵退出码 0，工件 C:\Users\blueice\AppData\Local\Temp\moneymoney-browser-matrix-E3mfUe；workspace-layout-audit.json SHA-256 617251AB4338BED2D717EBDCBE2F82413509603A8FF3F6FFACA7B18A32A60564；日志 E:\MYC\mm-2026-11-26-ui-nav-r2.log，SHA-256 7AF98F5151F4AF851AA9D54FE15362EFF3899A6ADF4E8E3D815D718539302891。
 - 构建、扫密、暂存差异检查通过。最终串行全量隔离回归 601 文件、2875 项通过，0 失败／取消／跳过，退出码 0；日志 E:\MYC\mm-2026-11-26-ui-nav-regression.log，SHA-256 BBC6B6CB91D7033C5413C6A561A5D42C68F62F036A2DBAFBCC7776F4744B57AB。两份工作区数据库 Hash 不变；未推送或部署。
+
+## 股票标的库搜索（2026-11-27）
+
+- 切换关键词或市场会取消旧搜索，回车取消待发的防抖请求；迟到响应不会覆盖新状态。12 秒超时退出加载，分别提示空结果、传输失败及超时。
+- 57 项定向隔离测试、构建和真实隔离浏览器矩阵通过。工件：C:\Users\blueice\AppData\Local\Temp\moneymoney-browser-matrix-zPmilb；矩阵日志 E:\MYC\mm-2026-11-26-stock-search-matrix.log，SHA-256 E8D496F73D89C1AC4339B91A05CC661B13A758D5A613DB4E343A99737845BAE5。
+- 串行全量隔离回归 601 文件、2878 项通过，0 失败、取消或跳过，退出码 0。日志 E:\MYC\mm-2026-11-26-stock-search-regression.log，SHA-256 60C120D5FBB724195AA444B09F50C0E95FCD10806E0AC213BD1EE1C5480E526D。两份工作区数据库 Hash 未变。未推送或部署。

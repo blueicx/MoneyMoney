@@ -3576,21 +3576,45 @@ function renderStockLibraryQuick() {
 }
 function stockLibrarySearchDebounce() {
   clearTimeout(window._stockLibrarySearchTimer);
+  window._stockLibrarySearchController?.abort();
+  window._stockLibrarySearchController = null;
+  window._stockLibrarySearchResults = [];
+  const results = document.getElementById('stock-library-search-results');
+  if (results) { results.innerHTML = ''; results.setAttribute('aria-busy','false'); }
   window._stockLibrarySearchTimer = setTimeout(() => loadStockLibrarySearch(), 350);
 }
 async function loadStockLibrarySearch() {
+  clearTimeout(window._stockLibrarySearchTimer);
+  window._stockLibrarySearchTimer = null;
+  window._stockLibrarySearchController?.abort();
+  window._stockLibrarySearchController = null;
   const source = document.getElementById('stock-library-search-input');
   const element = document.getElementById('stock-library-search-results');
   const query = String(source?.value || '').trim();
   if (!element) return;
-  if (!query) { element.innerHTML = ''; return; }
+  window._stockLibrarySearchResults = [];
+  if (!query || activeMarketScope !== 'stocks') { element.innerHTML = ''; element.setAttribute('aria-busy','false'); return; }
+  const request = new AbortController(), scope = marketScopeRequestToken();
+  window._stockLibrarySearchController = request;
+  const current = () => window._stockLibrarySearchController === request && !request.signal.aborted &&
+    isCurrentMarketScopeToken(scope) && element.isConnected && source.value.trim() === query;
+  element.setAttribute('aria-busy','true');
   element.innerHTML = '<div class="empty-tip">搜索中...</div>';
+  const deadline = setTimeout(() => {
+    if (!current()) return;
+    window._stockLibrarySearchController = null;
+    request.abort();
+    element.innerHTML = '<div class="empty-tip">搜索超时，请重试。</div>';
+    element.setAttribute('aria-busy','false');
+  }, 12_000);
   try {
-    const response = await fetch('/api/stock/search?q=' + encodeURIComponent(query), { credentials: 'include', cache: 'no-store' });
+    const response = await fetch('/api/stock/search?q=' + encodeURIComponent(query), { credentials: 'include', cache: 'no-store', signal: request.signal });
     const payload = await response.json();
-    const results = Array.isArray(payload?.data) ? payload.data.slice(0, 8) : [];
+    if (!current()) return;
+    if (!response.ok || payload?.success !== true || !Array.isArray(payload.data)) throw Error('stock search unavailable');
+    const results = payload.data.slice(0, 8);
     window._stockLibrarySearchResults = results;
-    if (!payload?.success || !results.length) {
+    if (!results.length) {
       element.innerHTML = '<div class="empty-tip">没有找到股票结果。</div>';
       return;
     }
@@ -3598,8 +3622,14 @@ async function loadStockLibrarySearch() {
       <strong>${stockEscapeHtml(result.code || '')} · ${stockEscapeHtml(result.name || '未命名标的')}</strong>
       <small>${stockEscapeHtml([result.market, result.alias].filter(Boolean).join(' · '))}</small>
     </button>`).join('');
-  } catch (error) {
-    element.innerHTML = '<div class="empty-tip" style="color:var(--red);">搜索暂时失败，请稍后重试。</div>';
+  } catch {
+    if (current()) element.innerHTML = '<div class="empty-tip">搜索暂时失败，请稍后重试。</div>';
+  } finally {
+    clearTimeout(deadline);
+    if (window._stockLibrarySearchController === request) {
+      window._stockLibrarySearchController = null;
+      element.setAttribute('aria-busy','false');
+    }
   }
 }
 function selectStockLibrarySearchResult(item) {
@@ -8743,6 +8773,16 @@ bindQuoteAndForecastReadLifecycle();
 
 function abortMarketScopedRequests() {
   abortQuoteAndForecastReads();
+  if (window._stockLibrarySearchTimer) {
+    clearTimeout(window._stockLibrarySearchTimer);
+    window._stockLibrarySearchTimer = null;
+  }
+  if (window._stockLibrarySearchController) {
+    window._stockLibrarySearchController.abort();
+    window._stockLibrarySearchController = null;
+    const output = document.getElementById('stock-library-search-results');
+    if (output) { output.innerHTML = ''; output.setAttribute('aria-busy','false'); }
+  }
   currentTimelineController?.abort();
   marketResearchController?.abort();
   currentMarketOverviewController?.abort();

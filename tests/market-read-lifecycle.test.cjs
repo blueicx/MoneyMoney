@@ -39,3 +39,48 @@ test('leaving prediction cancels forecast GET and suppresses its late error',asy
 test('kline caller abort subscription is singular and released after completion',async()=>{
  const f=fixture(),controller=new AbortController(),signal=controller.signal;let added=0,removed=0;const add=signal.addEventListener.bind(signal),remove=signal.removeEventListener.bind(signal);signal.addEventListener=(...args)=>{added++;return add(...args);};signal.removeEventListener=(...args)=>{removed++;return remove(...args);};const pending=f.context.loadBinanceKlines({signal});f.reply(f.requests[0],payload('loadBinanceKlines',10));await pending;assert.equal(added,1);assert.equal(removed,1);
 });
+
+function stockLibraryFixture(){
+ const window={},input={value:'',isConnected:true},output={innerHTML:'',isConnected:true,setAttribute(){}},requests=[];
+ const timers=new Map();let sequence=0;
+ const c={window,AbortController,console,activeMarketScope:'stocks',token:0,stockEscapeHtml:String,
+  document:{getElementById:id=>id==='stock-library-search-input'?input:id==='stock-library-search-results'?output:null},
+  setTimeout:(fn,ms)=>{const id=++sequence;timers.set(id,{fn,ms});return id;},
+  clearTimeout:id=>timers.delete(id),
+  fetch:(url,options)=>new Promise((resolve,reject)=>requests.push({url,options,resolve,reject})),
+  marketScopeRequestToken:()=>c.token,isCurrentMarketScopeToken:token=>token===c.token};
+ c.abortQuoteAndForecastReads=()=>{};
+ for(const match of declarations.get('abortMarketScopedRequests').matchAll(/(\w+)\?\.abort\(/g))c[match[1]]=null;
+ vm.createContext(c);
+ for(const name of ['stockLibrarySearchDebounce','loadStockLibrarySearch','abortMarketScopedRequests'])vm.runInContext(declarations.get(name),c);
+ const reply=(request,code)=>request.resolve({ok:true,json:async()=>({success:true,data:[{code,name:code}]})});
+ return {c,window,input,output,requests,timers,reply};
+}
+test('stock library search cancels a superseded keyword and Enter cancels the delayed duplicate',async()=>{
+ const f=stockLibraryFixture();
+ f.input.value='AAPL';const old=f.c.loadStockLibrarySearch();
+ f.input.value='MSFT';f.c.stockLibrarySearchDebounce();
+ assert.equal(f.requests[0].options.signal?.aborted,true);
+ const fresh=f.c.loadStockLibrarySearch();
+ assert.equal([...f.timers.values()].some(timer=>timer.ms===350),false);
+ f.reply(f.requests[1],'MSFT');await fresh;assert.match(f.output.innerHTML,/MSFT/);
+ f.reply(f.requests[0],'AAPL');await old;assert.doesNotMatch(f.output.innerHTML,/AAPL/);
+});
+test('stock library search leaves the spinner on timeout and discards any late payload',async()=>{
+ const f=stockLibraryFixture();
+ f.input.value='AAPL';const pending=f.c.loadStockLibrarySearch();
+ const deadline=[...f.timers.values()].find(timer=>timer.ms===12_000);
+ assert.ok(deadline,'search must have a bounded waiting time');
+ deadline.fn();
+ assert.equal(f.requests[0].options.signal?.aborted,true);
+ assert.match(f.output.innerHTML,/超时/);assert.doesNotMatch(f.output.innerHTML,/搜索中/);
+ f.reply(f.requests[0],'AAPL');await pending;assert.match(f.output.innerHTML,/超时/);
+});
+test('switching markets cancels the stock library search before a late response can render',async()=>{
+ const f=stockLibraryFixture();
+ f.input.value='AAPL';const pending=f.c.loadStockLibrarySearch();
+ f.c.activeMarketScope='crypto';f.c.token++;f.c.abortMarketScopedRequests();
+ assert.equal(f.requests[0].options.signal?.aborted,true);
+ assert.equal(f.output.innerHTML,'');
+ f.reply(f.requests[0],'AAPL');await pending;assert.equal(f.output.innerHTML,'');
+});
