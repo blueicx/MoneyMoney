@@ -3,17 +3,33 @@ const { spawn } = require('node:child_process');
 const path = require('node:path');
 const os = require('node:os');
 const fs = require('node:fs');
+const net = require('node:net');
 const { chromium } = require('playwright');
 
-const port = 3191;
-const base = `http://127.0.0.1:${port}`;
+const root = path.join(__dirname, '..');
 const isolatedDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'moneymoney-browser-matrix-'));
 process.env.MONEYMONEY_DATA_DIR=isolatedDataDir;
-const child = spawn(process.execPath, [path.join(__dirname, '../dist/web/server.js')], {
-  cwd: path.join(__dirname, '..'),
-  env: { ...process.env, MONEYMONEY_DATA_DIR: isolatedDataDir, APP_HOST: '127.0.0.1', APP_PORT: String(port), TELEGRAM_POLLING_ENABLED: 'false', AI_PAPER_TRADING_ENABLED: 'false', MONEYMONEY_DISABLE_GURU_REFRESH: 'true', PRIVATE_KEY: '', API_KEY: '', MONEYMONEY_LOGIN_USER: 'matrix-owner', MONEYMONEY_LOGIN_PASS: 'local-matrix-test-only-92!', MONEYMONEY_JWT_SECRET: 'local-matrix-jwt-secret-0123456789abcdef' },
-  stdio: 'ignore',
-});
+let base, child, launchError;
+async function startIsolatedServer() {
+  const probe = net.createServer();
+  await new Promise((resolve,reject)=>{probe.once('error',reject);probe.listen(0,'127.0.0.1',resolve);});
+  const port = probe.address().port;
+  await new Promise(resolve=>probe.close(resolve));
+  base = `http://127.0.0.1:${port}`;
+  const env = { ...process.env, APP_HOST: '127.0.0.1', APP_PORT: String(port),
+    MONEYMONEY_DATA_DIR: isolatedDataDir, TELEGRAM_POLLING_ENABLED: 'false', TELEGRAM_NETWORK_ENABLED: 'false',
+    AI_PAPER_TRADING_ENABLED: 'false', MONEYMONEY_KLINE_STREAM_ENABLED: 'false', MONEYMONEY_DISABLE_HISTORY_CAPTURE: 'true',
+    MONEYMONEY_DISABLE_GURU_REFRESH: 'true', MONEYMONEY_LOGIN_USER: 'matrix-owner',
+    MONEYMONEY_LOGIN_PASS: 'local-matrix-test-only-92!', MONEYMONEY_JWT_SECRET: 'local-matrix-jwt-secret-0123456789abcdef' };
+  for (const key of Object.keys(env)) if (/TOKEN|API_KEY|WEBHOOK|PRIVATE_KEY|BARK_DEVICE_KEY|TELEGRAM_CHAT|TELEGRAM_ALLOWED|TELEGRAM_ADMIN/.test(key)) env[key] = '';
+  delete env.NODE_OPTIONS;
+  const log = fs.openSync(path.join(isolatedDataDir, 'server.log'), 'a');
+  try {
+    child = spawn(process.execPath, ['--require', path.join(root, 'tests/helpers/offline-drill-guard.cjs'), path.join(root,'dist/web/server.js')],
+      { cwd: isolatedDataDir, env, stdio: ['ignore',log,log] });
+    child.once('error',error=>{launchError=error;});
+  } finally { fs.closeSync(log); }
+}
 
 function colorToRgb(value) {
   const normalized = String(value).trim().replace(/^#/, '');
@@ -24,6 +40,8 @@ function colorToRgb(value) {
 
 async function waitForServer() {
   for (let index = 0; index < 50; index += 1) {
+    if (launchError) throw launchError;
+    if (child.exitCode !== null) throw Error(`isolated matrix server exited (${child.exitCode}); inspect server.log`);
     try {
       const response = await fetch(base + '/api/health/live');
       if (response.ok) return;
@@ -174,9 +192,11 @@ async function main() {
   let browser;
   let context;
   try {
+    await startIsolatedServer();
     await waitForServer();
     browser = await chromium.launch({ headless: true, channel: process.env.MONEYMONEY_SMOKE_BROWSER || 'chrome' });
     context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
+    await context.route('**/*', route => route.request().url().startsWith(base + '/') ? route.continue() : route.abort());
     const page = await context.newPage();
     await page.addInitScript(() => {
       window.__workspaceContextTrace = [];
@@ -853,16 +873,22 @@ async function main() {
     assert.ok(Array.isArray(events.body.data));
     assert.ok(events.body.data.length || events.body.reason);
     assert.ok(events.body.data.every(item => item.instrument === `stock:us:${selected}`));
+    await page.route('**/api/stock/search?*',route=>{
+      const query=new URL(route.request().url()).searchParams.get('q');
+      if(query==='TIMEOUTFIXTURE')return route.abort('failed');
+      return route.fulfill({json:{success:true,data:query==='SNDK'?[{code:'usSNDK',exchangeSymbol:'SNDK',name:'Fixture Semiconductor',market:'美股'}]:[]}});
+    });
+    await page.locator('#stock-library-search-input').fill('EMPTYFIXTURE');
+    await page.locator('#stock-library-search-input').press('Enter');
+    await page.getByText('没有找到股票结果。',{exact:true}).waitFor();
+    await page.locator('#stock-library-search-input').fill('TIMEOUTFIXTURE');
+    await page.locator('#stock-library-search-input').press('Enter');
+    await page.getByText('搜索暂时失败，请稍后重试。',{exact:true}).waitFor();
     await page.locator('#stock-library-search-input').fill('SNDK');
     await page.locator('#stock-library-search-input').press('Enter');
-    await page.waitForFunction(() => !document.querySelector('#stock-library-search-results')?.textContent?.includes('搜索中'), null, { timeout: 30_000 });
     const searchResults = page.locator('#stock-library-search-results .stock-library-search-result');
-    if (await searchResults.count()) {
-      await searchResults.first().click();
-      assert.match(await page.locator('#stock-chart-title').innerText(), /SNDK/i);
-    } else {
-      assert.match(await page.locator('#stock-library-search-results').innerText(), /没有找到|失败|不可用/);
-    }
+    await searchResults.filter({hasText:'Fixture Semiconductor'}).click();
+    assert.match(await page.locator('#stock-chart-title').innerText(), /SNDK/i);
     await page.evaluate(() => renderEventStudyResult({
       market: 'stocks', instrument: 'SNDK', title: 'Quarterly earnings', eventAt: '2026-09-01T00:00:00.000Z',
       eventBar: { close: 100 }, window: { length: 21 }, rawReturnPct: 1.2, mfePct: 2.4, maePct: -0.8, recoveryBars: 4,
@@ -1007,6 +1033,18 @@ async function main() {
         await page.waitForTimeout(220);
         const dimensions=await page.evaluate(()=>({viewport:innerWidth,document:document.documentElement.scrollWidth,center:document.querySelector('#center-workspace')?.getBoundingClientRect().toJSON()}));
         layoutAudit.push({scope,workspace,theme,width,...dimensions});
+        if(width<=390) {
+          const mobileNav=page.locator('#mm-mobile-actions');
+          assert.equal(await mobileNav.isVisible(),true,`${scope}/${workspace}/${theme}/${width}: mobile actions remain available`);
+          const surface=await mobileNav.evaluate(el=>{
+            const style=getComputedStyle(el),box=el.getBoundingClientRect();
+            return {opaque:!style.backgroundColor.startsWith('rgba')&&style.backgroundColor!=='transparent',
+              bottomGap:Math.abs(innerHeight-box.bottom),everyButtonFits:[...el.querySelectorAll('button')].every(button=>{
+                const b=button.getBoundingClientRect();return b.height>=44&&b.left>=0&&b.right<=innerWidth;
+              })};
+          });
+          assert.deepEqual(surface,{opaque:true,bottomGap:0,everyButtonFits:true},`${scope}/${workspace}/${theme}/${width}: mobile actions must not blend with underlying content`);
+        }
         if(workspace==='research-lab') {
           const colors=await page.locator('#mm-research-lab [data-research-tab].active').evaluate(el=>{const probe=document.createElement('span');probe.style.color='var(--accent-contrast)';el.append(probe);const result={actual:getComputedStyle(el).color,expected:getComputedStyle(probe).color};probe.remove();return result;});
           assert.equal(colors.actual,colors.expected,`${theme}/${width}: selected research tab must use the theme contrast color`);
@@ -1028,10 +1066,15 @@ async function main() {
     assert.equal(await page.locator('#center-workspace').isVisible(), true);
     assert.deepEqual(pageErrors, []);
     console.log('Browser market matrix passed: three-theme controls/news/SEC/contracts/options IV term-structure audit, four scopes, SEC 13F manager/stock views and source links, strict guru market isolation, options quote-quality cells, chart freshness/date drilldown/coverage, synchronized companion and same-market SPY comparison, data-preflight-blocked backtest/candidate freshness/manual rerun, alert retry/ACK/feedback, SLO, prediction evidence, collapse/restore, mobile center, no page errors');
+    console.log('Isolated artifacts: ' + isolatedDataDir);
   } finally {
     if (browser) await browser.close();
-    child.kill('SIGINT');
+    if (child?.pid && child.exitCode===null && child.signalCode===null) {
+      const exited = new Promise(resolve=>child.once('exit',resolve));
+      child.kill('SIGINT');
+      await exited;
+    }
   }
 }
 
-main().catch(error => { console.error(error.stack || error.message); process.exitCode = 1; });
+main().catch(error => { console.error('Isolated artifacts: ' + isolatedDataDir); console.error(error.stack || error.message); process.exitCode = 1; });

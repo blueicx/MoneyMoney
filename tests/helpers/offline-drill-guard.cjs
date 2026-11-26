@@ -7,3 +7,15 @@ for(const name of ['node:http','node:https']){const transport=require(name),requ
  transport.request=function(...args){if(!local(args))throw Error('Isolated drill blocks external HTTP');return request.apply(this,args);};
  transport.get=function(...args){if(!local(args))throw Error('Isolated drill blocks external HTTP');return get.apply(this,args);};
 }
+// Some data adapters fall back to system HTTP clients when Node fetch fails.
+// They must not escape an isolated test's networking boundary.
+const childProcess=require('node:child_process'),{promisify}=require('node:util');
+const blockHttpClient=(fn)=>function(command,...args){
+ if(/(?:^|[\\/])(?:curl|wget)(?:\.exe)?$/i.test(String(command)))throw Error('Isolated drill blocks external HTTP clients');
+ return fn.call(this,command,...args);
+};
+for(const method of ['execFile','execFileSync','spawn','spawnSync']){
+ const original=childProcess[method],guarded=blockHttpClient(original);
+ if(typeof original[promisify.custom]==='function')Object.defineProperty(guarded,promisify.custom,{value:blockHttpClient(original[promisify.custom])});
+ childProcess[method]=guarded;
+}
