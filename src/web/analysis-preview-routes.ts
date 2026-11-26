@@ -2,12 +2,14 @@ import express from 'express';
 import { previewPositionSizing } from '../features/position-sizing';
 import { buildCorrelationMatrix, renderCorrelationCsv } from '../features/correlation-matrix';
 import { buildSignalBoard } from '../features/strategy-signal-board';
+import { renderSavedCorrelationCsv, type buildSavedCorrelation } from '../features/saved-correlation';
 
 /** Pure analysis previews. They never persist results or touch an account. */
 export function createAnalysisPreviewRouter(deps: {
   adminOnly(req: express.Request, res: express.Response): boolean;
   csrfValid(req: express.Request): boolean;
   listSignals?(market: string, instrument?: string): unknown[];
+  savedCorrelation?(input:unknown):ReturnType<typeof buildSavedCorrelation>;
 }) {
   const router = express.Router();
   const fail = (res: express.Response, error: unknown, status = 400) => res.status(status).json({ success: false, dataStatus: 'unavailable', reason: error instanceof Error ? error.message : '分析预览不可用' });
@@ -45,6 +47,23 @@ export function createAnalysisPreviewRouter(deps: {
     } catch (error) {
       fail(res, error);
     }
+  });
+
+  router.post('/correlation-matrix/saved',async(req,res)=>{
+    try{
+      if(!deps.savedCorrelation)return fail(res,Error('保存快照相关性暂不可用'),503);
+      const body=req.body;
+      if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(req.query).length)throw Error('相关性请求字段无效');
+      const {format,...input}=body;
+      if(format!==undefined&&format!=='json'&&format!=='csv')throw Error('仅支持 json 或 csv');
+      const result=await deps.savedCorrelation(input);
+      res.setHeader('X-Report-Hash',result.contentHash);
+      if(format==='csv'){
+        res.attachment('saved-correlation-matrix.csv').type('text/csv; charset=utf-8');
+        return res.status(200).send(renderSavedCorrelationCsv(result));
+      }
+      return res.json({success:true,data:result});
+    }catch(error){return fail(res,error);}
   });
 
   router.get('/signals', (req, res) => {

@@ -206,6 +206,7 @@ modules.research.push(
   fs.readFileSync(path.join(source, 'stress-scenarios-workspace.js'), 'utf8'),
   fs.readFileSync(path.join(source, 'advanced-research-workspace.js'), 'utf8'),
   fs.readFileSync(path.join(source, 'replay-bookmarks-workspace.js'), 'utf8'),
+  fs.readFileSync(path.join(source, 'saved-correlation-workspace.js'), 'utf8'),
   fs.readFileSync(path.join(source, 'token-economics-workspace.js'), 'utf8'),
   fs.readFileSync(path.join(source, 'token-economics-declarations-workspace.js'), 'utf8'),
   fs.readFileSync(path.join(source, 'token-economics-records-workspace.js'), 'utf8'),

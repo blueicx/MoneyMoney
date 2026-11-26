@@ -176,6 +176,15 @@ html[data-mm-density="wide"] .workspace-main { padding-inline: clamp(18px,2vw,38
 #saved-replay-bookmarks [data-rb-result] { margin-top: 12px; overflow-wrap: anywhere; }
 #saved-replay-bookmarks [data-rb-result] p { margin: 5px 0; }
 #saved-replay-bookmarks pre { max-height: 16rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+#saved-correlation { overflow-wrap: anywhere; }
+#saved-correlation form { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,200px),1fr)); gap: 8px; margin: 12px 0; }
+#saved-correlation label { display: grid; gap: 4px; min-width: 0; }
+#saved-correlation select, #saved-correlation input { width: 100%; min-width: 0; }
+#saved-correlation button { min-height: 44px; justify-self: start; }
+#saved-correlation [data-cm-result] p { margin: 6px 0; }
+#saved-correlation table { width: 100%; min-width: 0; table-layout: fixed; }
+#saved-correlation th, #saved-correlation td { padding: 8px; text-align: left; vertical-align: top; white-space: normal; }
+#saved-correlation tbody span, #saved-correlation tbody strong, #saved-correlation tbody small { display: block; }
 .mm-reconcile-list { display: grid; gap: 8px; margin-top: 10px; }
 .mm-reconcile-card { min-width: 0; padding: 10px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg-card); }
 .mm-reconcile-heading, .mm-reconcile-metrics { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 12px; }

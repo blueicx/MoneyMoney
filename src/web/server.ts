@@ -309,6 +309,7 @@ import { HistoricalUniverseStore } from '../features/historical-universe';
 import { createHistoricalUniverseRouter } from './historical-universe-routes';
 import { createInsightRouter } from './insight-routes';
 import { createAnalysisPreviewRouter } from './analysis-preview-routes';
+import { buildSavedCorrelation } from '../features/saved-correlation';
 import { createResearchTemplateRouter } from './research-template-routes';
 import { ReportScheduleStore } from '../features/report-schedules';
 import { createReportScheduleRouter } from './report-schedule-routes';
@@ -894,7 +895,9 @@ app.use('/api',createInsightRouter({
     return rows.slice(-20000);
   },
 }));
-app.use('/api/analysis',createAnalysisPreviewRouter({adminOnly,csrfValid:verifyCsrfRequest,listSignals:(market,instrument)=>decisionIntelligenceStore.listSignalOutcomes(market as MarketId,instrument)}));
+app.use('/api/analysis',createAnalysisPreviewRouter({adminOnly,csrfValid:verifyCsrfRequest,
+  savedCorrelation:input=>buildSavedCorrelation(input,dataLakeCatalog),
+  listSignals:(market,instrument)=>decisionIntelligenceStore.listSignalOutcomes(market as MarketId,instrument)}));
 app.use('/api/research/templates',createResearchTemplateRouter({adminOnly,csrfValid:verifyCsrfRequest}));
 const reportScheduleStore=new ReportScheduleStore(stateStore,path.join(DATA_ROOT,'reports','schedules'),(projectId,linkIds)=>({html:researchProjects.exportReport(projectId,linkIds,'html'),json:researchProjects.exportReport(projectId,linkIds,'json')}));
 app.use('/api/report-schedules',createReportScheduleRouter(reportScheduleStore,{adminOnly,csrfValid:verifyCsrfRequest}));
