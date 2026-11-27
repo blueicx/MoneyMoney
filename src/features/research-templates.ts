@@ -107,7 +107,9 @@ export function listResearchTemplates(market?: string): ResearchTemplate[] {
 
 export function getResearchTemplate(ref: string): ResearchTemplate | null {
   if (typeof ref !== 'string' || !ref.trim() || ref.length > 120) return null;
-  const [id, rawVersion] = ref.trim().split('@');
+  const match=/^([a-z0-9-]{1,80})(?:@([1-9]\d{0,9}))?$/.exec(ref.trim());
+  if(!match)return null;
+  const [,id,rawVersion]=match;
   const version = rawVersion === undefined ? null : Number(rawVersion);
   const template = TEMPLATES.find(row => row.id === id && (version === null || row.version === version));
   return template ? clone(template) : null;

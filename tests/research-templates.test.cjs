@@ -18,6 +18,7 @@ test('template catalog is versioned by market', () => {
   assert.deepEqual(listResearchTemplates('options').map(row => row.id), ['options-valuation']);
   assert.equal(getResearchTemplate('factor-validation@1').market, 'stocks');
   assert.equal(getResearchTemplate('factor-validation@9'), null);
+  for(const invalid of ['factor-validation@1@extra','factor-validation@01','factor-validation@1e0','factor-validation@'])assert.equal(getResearchTemplate(invalid),null);
   assert.match(researchTemplateCatalogDigest(), /^[a-f0-9]{64}$/);
   assert.throws(() => listResearchTemplates('bonds'), /市场/);
 });
