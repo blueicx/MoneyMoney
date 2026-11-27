@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {parseEvidenceTimestamp} from '../utils/evidence-time';
 
 const SCALE=100000000n;
 const units=(value:unknown)=>{const s=typeof value==='number'?(Number.isFinite(value)&&Number(value.toFixed(8))===value?value.toFixed(8):''):value;if(typeof s!=='string'||!/^\d{1,15}(?:\.\d{1,8})?$/.test(s))throw Error('账本金额或费用精度不可核验');const [whole,fraction='']=s.split('.');return BigInt(whole)*SCALE+BigInt(fraction.padEnd(8,'0'));};
@@ -18,7 +19,9 @@ export function reviewSimulationJournal({account,history,reservations,currency,e
   if(entry.kind==='reversal'){const original=active.pop();if(!original||original.contentHash!==entry.targetHash||typeof entry.reversalReason!=='string'||!entry.reversalReason.trim())throw Error('账本撤销顺序不可核验');original.active=false;}
   else if(entry.kind==='fill'||entry.kind===undefined){
    const linked=entry.kind==='fill'?reservations.events.find((event:any)=>event.kind==='fill'&&event.contentHash===entry.targetHash):null;if(entry.kind==='fill'&&(!linked||linked.input?.evidenceId!==entry.result.snapshot.id||linked.hold?.accountId!==undefined&&linked.hold.accountId!==account.accountId))throw Error('冻结成交证据关联不可核验');
-   side=entry.kind==='fill'?linked.hold?.side:entry.input.side;if(!['buy','sell'].includes(side||''))throw Error('账本方向不可核验');const result=entry.result.result;if(result?.filledQuantity!==undefined&&result?.filledQuantity!==null)quantity=decimal(units(result.filledQuantity));if(Array.isArray(result?.fills)){if(result.fills.length>200)throw Error('模拟成交档位超出上限');fills=result.fills.map((fill:any)=>({price:fill.price===undefined||fill.price===null?null:decimal(units(fill.price)),quantity:fill.quantity===undefined||fill.quantity===null?null:decimal(units(fill.quantity)),fee:fill.fee===undefined||fill.fee===null?null:decimal(units(fill.fee)),time:Number.isSafeInteger(fill.time)&&fill.time>=0?fill.time:null}));}
+   const eventTime=linked?.eventAt===linked?.input?.asOf?parseEvidenceTimestamp(linked?.eventAt):NaN;
+   const linkedTime=Number.isSafeInteger(eventTime)&&eventTime>=0&&eventTime===entry.after.lastEvaluateUntil?eventTime:null;
+   side=entry.kind==='fill'?linked.hold?.side:entry.input.side;if(!['buy','sell'].includes(side||''))throw Error('账本方向不可核验');const result=entry.result.result;if(result?.filledQuantity!==undefined&&result?.filledQuantity!==null)quantity=decimal(units(result.filledQuantity));if(Array.isArray(result?.fills)){if(result.fills.length>200)throw Error('模拟成交档位超出上限');fills=result.fills.map((fill:any)=>({price:fill.price===undefined||fill.price===null?null:decimal(units(fill.price)),quantity:fill.quantity===undefined||fill.quantity===null?null:decimal(units(fill.quantity)),fee:fill.fee===undefined||fill.fee===null?null:decimal(units(fill.fee)),time:Number.isSafeInteger(fill.time)&&fill.time>=0?fill.time:linkedTime}));}
    if(entry.kind==='fill'){if(result?.fees!==undefined&&result?.fees!==null)fees=units(result.fees);}else if(Array.isArray(result?.fills)&&result.fills.length&&result.fills.every((fill:any)=>fill.fee!==undefined&&fill.fee!==null))fees=result.fills.reduce((sum:bigint,fill:any)=>sum+units(fill.fee),0n);
    if(side==='buy'&&after>before||side==='sell'&&after<before)throw Error('模拟现金方向不可核验');
   }else throw Error('账本记录类型不可核验');

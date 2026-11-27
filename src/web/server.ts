@@ -124,6 +124,7 @@ import { createSimulationAccountRouter } from './simulation-account-routes';
 import { SimulationReplayJournal } from '../features/simulation-replay-journal';
 import { reviewSimulationJournal } from '../features/simulation-journal-review';
 import { calculateSimulationLotAttribution } from '../features/simulation-lot-attribution';
+import { listSimulationMarkReferences,previewSimulationMarkAttribution,readSimulationMark } from '../features/simulation-mark-attribution';
 import { createSimulationJournalReviewRouter } from './simulation-journal-review-routes';
 import { createSimulationReplayRouter } from './simulation-replay-routes';
 import { previewSavedBookDepth } from '../features/simulation-book-depth';
@@ -813,8 +814,20 @@ simulationReservations=new SimulationReservationStore(stateStore,{account:id=>si
 app.use('/api/research/simulation-reservations',createSimulationReservationRouter({adminOnly,csrfValid:verifyCsrfRequest,store:simulationReservations}));
 const simulationRebalanceBatch=new SimulationRebalanceBatchStore(stateStore,{account:id=>simulationAccounts.get(id),journal:id=>simulationReplayJournal.get(id),reservationState:id=>simulationReservations.reservationState(id),reservations:simulationReservations,book:previewSimulationBook});
 app.use('/api/research/simulation-rebalance',createSimulationRebalanceRouter({adminOnly,csrfValid:verifyCsrfRequest,batch:simulationRebalanceBatch,preview:input=>stateStore.transaction(()=>previewSimulationRebalance(input,{account:simulationAccounts.get(input?.accountId),journal:simulationReplayJournal.get(input?.accountId),reservation:simulationReservations.get(input?.accountId),reservationState:simulationReservations.reservationState(input?.accountId),book:previewSimulationBook}))}));
-const buildSimulationJournalReview=(id:string)=>stateStore.transaction(()=>{const profile=simulationAccounts.get(id),account=simulationReplayJournal.get(id);if(profile.contentHash!==account.accountHash||profile.account.accountId!==id)throw Error('模拟账户证据不可核验');return reviewSimulationJournal({account,history:simulationReplayJournal.history(id),reservations:simulationReservations.history(id),currency:profile.account.currency,evidenceStatuses:simulationReplayJournal.evidenceStatuses(id)});});
-app.use('/api/research/simulation-journal-review',createSimulationJournalReviewRouter({adminOnly,review:buildSimulationJournalReview,attribution:id=>calculateSimulationLotAttribution(buildSimulationJournalReview(id),{method:'fifo'})}));
+const readSimulationReview=(id:string)=>stateStore.transaction(()=>{
+ const profile=simulationAccounts.get(id),account=simulationReplayJournal.get(id);
+ if(!profile||profile.contentHash!==account.accountHash||profile.account.accountId!==id)throw Error('模拟账户证据不可核验');
+ const review=reviewSimulationJournal({account,history:simulationReplayJournal.history(id),reservations:simulationReservations.history(id),currency:profile.account.currency,evidenceStatuses:simulationReplayJournal.evidenceStatuses(id)});
+ return {profile,account,review};
+});
+const buildSimulationJournalReview=(id:string)=>readSimulationReview(id).review;
+app.use('/api/research/simulation-journal-review',createSimulationJournalReviewRouter({
+ adminOnly,csrfValid:verifyCsrfRequest,review:buildSimulationJournalReview,
+ attribution:id=>calculateSimulationLotAttribution(buildSimulationJournalReview(id),{method:'fifo'}),
+ markReferences:id=>listSimulationMarkReferences(simulationReplayJournal.get(id),dataLakeCatalog),
+ markPreview:input=>previewSimulationMarkAttribution(input,{getContext:readSimulationReview,loadMark:ref=>readSimulationMark(ref,dataLakeCatalog),
+  corporateActions:selector=>dataLakeCatalog.listCorporateActionsAsOf(selector),getVersion:id=>simulationReplayJournal.get(id)})
+}));
 const calculatePortfolioHedge=(body:any)=>previewPortfolioHedging(portfolioImportLedgerStore,portfolioBalances,body,{
  loadOptionSnapshot:savedStressSources.loadOptionSnapshot,
  isRegisteredOptionIdentity:savedStressSources.isRegisteredIdentity,

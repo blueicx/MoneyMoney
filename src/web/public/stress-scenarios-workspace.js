@@ -21,7 +21,77 @@
  const reversalReason=accountBox.querySelector('[data-reversal-reason]'),reversalPreview=accountBox.querySelector('[data-reversal-preview]'),reversalConfirm=accountBox.querySelector('[data-reversal-confirm]'),reversalOut=accountBox.querySelector('[data-reversal-output]');
  function clearReversal(){reversalGeneration++;reversalDraft=null;reversalConfirm.disabled=true;reversalOut.replaceChildren();}
  reversalReason.addEventListener('input',clearReversal);reversalReason.addEventListener('change',clearReversal);
- function clearAccount(){clearSimRebalance();accountGeneration++;accountDraft=null;activeTargetHash=null;activeAccountId=null;accountConfirm.disabled=true;accountOut.replaceChildren();accountBox.querySelector('[data-account-history-output]').replaceChildren();accountBox.querySelector('[data-account-review-output]').replaceChildren();clearReversal();}
+ const markBox=document.createElement('details');markBox.dataset.simulationMarkAttribution='';
+ markBox.innerHTML='<summary>模拟组合价格与费用归因</summary><p>使用上方账户标识。先读取持仓与保存快照，再明确选择未复权价格。已记费用单列；股息和完整收益保持未知。</p><label>截止时间（ISO，留空用当前时间）<input data-mark-asof placeholder="2026-11-27T08:00:00Z" maxlength="32"></label><div class="stress-toolbar"><button type="button" data-mark-load>读取估值引用</button><button type="button" data-mark-preview disabled>计算只读归因</button></div><div data-mark-refs></div><div data-mark-output aria-live="polite"></div>';
+ accountBox.append(markBox);
+ const markRefs=markBox.querySelector('[data-mark-refs]'),markOut=markBox.querySelector('[data-mark-output]'),
+  markLoad=markBox.querySelector('[data-mark-load]'),markPreview=markBox.querySelector('[data-mark-preview]'),
+  markAsOf=markBox.querySelector('[data-mark-asof]');
+ let markState=null,markGeneration=0,markRequest;
+ const markUrl=id=>'/api/research/simulation-journal-review/'+encodeURIComponent(id)+'/mark-attribution';
+ const markText=(parent,tag,text)=>{const element=document.createElement(tag);element.textContent=text;parent.append(element);return element;};
+ function cancelMarkRequest(){markRequest?.abort();markGeneration++;markOut.replaceChildren();markLoad.disabled=false;markPreview.disabled=!markState;}
+ function resetMark(){markState=null;cancelMarkRequest();markRefs.replaceChildren();markLoad.disabled=false;}
+ markAsOf.addEventListener('input',cancelMarkRequest);markRefs.addEventListener('change',cancelMarkRequest);
+ markLoad.onclick=async()=>{
+  const id=accountForm.elements.accountId.value.trim();resetMark();
+  if(!/^[A-Za-z0-9_-]{1,64}$/.test(id)){markOut.textContent='请先在上方填写模拟账户标识。';return;}
+  markLoad.disabled=true;markOut.textContent='正在读取已保存的估值引用…';
+  const version=markGeneration;markRequest=new AbortController();
+  try{
+   const data=await request(markUrl(id),{signal:markRequest.signal});
+   if(version!==markGeneration)return;
+   if(data.accountId!==id||!Number.isSafeInteger(data.revision)||!Array.isArray(data.positions))throw Error('估值引用与当前账户不一致');
+   markState=data;
+   for(const item of data.positions){
+    const label=markText(markRefs,'label',item.instrument+' · '+item.quantity+'  '),select=document.createElement('select');
+    select.dataset.markRef=item.instrument;select.append(new Option(item.refs.length?'选择保存快照':'暂无保存快照',''));
+    for(const ref of item.refs)select.append(new Option([ref.asOf,ref.timeframe,ref.source,ref.contentHash.slice(0,12)].join(' · '),ref.id));
+    select.disabled=!item.refs.length;label.append(select);
+   }
+   markOut.textContent=data.omitted?'另有 '+data.omitted+' 个持仓超出本次核验限额。':data.positions.length?'选择快照后计算；未选择的持仓保持未知。':'当前没有持仓；可查看已保存平仓与费用。';
+   markPreview.disabled=false;
+  }catch(error){if(version===markGeneration&&error.name!=='AbortError')markOut.textContent=error.message;}
+  finally{if(version===markGeneration)markLoad.disabled=false;}
+ };
+ markPreview.onclick=async()=>{
+  if(!markState)return;
+  cancelMarkRequest();const generation=markGeneration,{accountId,revision,positions}=markState;
+  const refs=[...markRefs.querySelectorAll('[data-mark-ref]')].flatMap(select=>{
+   const picked=positions.find(row=>row.instrument===select.dataset.markRef)?.refs.find(row=>row.id===select.value);
+   return picked?[{id:picked.id,contentHash:picked.contentHash,instrument:select.dataset.markRef}]:[];
+  });
+  markPreview.disabled=true;markOut.textContent='正在核验账本和已保存价格…';markRequest=new AbortController();
+  try{
+   const data=await request(markUrl(accountId),{method:'POST',signal:markRequest.signal,body:JSON.stringify({asOf:markAsOf.value.trim()||undefined,refs,journalRevision:revision})});
+   if(generation!==markGeneration)return;
+   if(data.accountId!==accountId||data.revision!==revision||data.executionEnabled!==false||!Array.isArray(data.positions))throw Error('归因与当前账户版本不一致');
+   const t=data.totals;markOut.replaceChildren();
+   markText(markOut,'p',`已估值 ${data.coverage.valued}/${data.coverage.openPositions} · ${data.currency}`);
+   const metrics=document.createElement('dl');metrics.dataset.markTotals='';markOut.append(metrics);
+   for(const [label,value] of [['估值净值',t.equity],['已估值小计',t.pricedSubtotal],['价格贡献',t.priceContribution],['已记费用贡献',t.feeContribution],['合计贡献',t.netContribution]]){
+    const item=document.createElement('div');metrics.append(item);markText(item,'dt',label);markText(item,'dd',value??'未知');
+   }
+   const method=document.createElement('details');markOut.append(method);
+   markText(method,'summary','估值说明与截止时间');markText(method,'p','核验截止 '+data.asOf+'。'+data.reason);
+   const rows=document.createElement('div'),more=markText(markOut,'button','显示更多标的');more.type='button';markOut.insertBefore(rows,more);
+   let shown=0;
+   function renderRows(){
+   for(const row of data.positions.slice(shown,shown+25)){
+    const detail=document.createElement('details');detail.dataset.markInstrument=row.instrument;rows.append(detail);
+    markText(detail,'summary',`${row.instrument} · 价格贡献 ${row.priceContribution??'未知'} · 费用 ${row.feeContribution??'未知'}`);
+    markText(detail,'p',`FIFO 已实现 ${row.realizedNet??'未知'} · 未实现 ${row.unrealizedNet??'未知'} · 持仓 ${row.quantity} · 估值 ${row.markValue??'未知'}`);
+    if(row.reason)markText(detail,'p',row.reason);
+    if(row.mark){markText(detail,'p',`${row.mark.source} · ${row.mark.priceAt} · 保存价格 ${row.mark.price}`);markText(detail,'code',row.mark.ref.contentHash);}
+    for(const action of row.corporateActions)markText(detail,'p',`公司行动记录 · ${action.action.kind} · ${action.action.effectiveAt} · ${action.contentHash}`);
+   }
+   shown+=25;if(shown>=data.positions.length)more.remove();
+   }
+   more.onclick=renderRows;renderRows();
+  }catch(error){if(generation===markGeneration&&error.name!=='AbortError')markOut.textContent=error.message;}
+  finally{if(generation===markGeneration)markPreview.disabled=false;}
+ };
+ function clearAccount(){clearSimRebalance();accountGeneration++;accountDraft=null;activeTargetHash=null;activeAccountId=null;accountConfirm.disabled=true;accountOut.replaceChildren();accountBox.querySelector('[data-account-history-output]').replaceChildren();accountBox.querySelector('[data-account-review-output]').replaceChildren();clearReversal();resetMark();}
  const simRebalanceBox=document.createElement('details');simRebalanceBox.dataset.simulationRebalance='';simRebalanceBox.innerHTML='<summary>独立模拟账户再平衡 · 只读预览</summary><p>填写模拟账户标识及每个持仓的已保存盘口证据。目标权重以基点计（10000 基点为 100%）；估值使用买一，历史盘口不能证明实际成交。</p><form><div class="stress-grid"><label>观察时点（UTC）<input name="asOf" type="datetime-local" required></label><label>冻结有效期（UTC）<input name="orderExpiresAt" type="datetime-local"></label><label>现金储备（基点）<input name="cashReserveBps" type="number" min="0" max="10000" step="1" value="1000" required></label><label>假设费用（基点）<input name="feeBps" type="number" min="0" max="10000" step="1" value="0" required></label><label>漂移阈值（基点）<input name="driftBps" type="number" min="0" max="10000" step="1" value="0" required></label><label>最小调整额<input name="minAdjustmentAmount" inputmode="decimal" value="0" required></label></div><div data-sim-rebalance-targets></div><button type="button" data-sim-rebalance-add>添加目标</button><button type="button" data-sim-rebalance-preview>预览模拟再平衡</button><button type="button" data-sim-batch-preview>预览批量冻结</button><button type="button" data-sim-batch-confirm disabled>确认批量冻结</button></form><div data-sim-rebalance-output aria-live="polite"></div>';accountBox.after(simRebalanceBox);
  const simRebalanceForm=simRebalanceBox.querySelector('form'),simTargets=simRebalanceBox.querySelector('[data-sim-rebalance-targets]'),simRebalanceOut=simRebalanceBox.querySelector('[data-sim-rebalance-output]'),simBatchConfirm=simRebalanceBox.querySelector('[data-sim-batch-confirm]');let simRebalanceGeneration=0,simBatchDraft=null;
  function clearSimRebalance(){simRebalanceGeneration++;simBatchDraft=null;simBatchConfirm.disabled=true;simRebalanceOut.replaceChildren();}

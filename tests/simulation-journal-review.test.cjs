@@ -4,3 +4,13 @@ test('review preserves individual evidence, reversal and explicit recorded fees'
 test('rejects mixed account versions, missing fill link and inconsistent balances',()=>{const x=fixture();assert.throws(()=>review({...x,account:{...x.account,revision:4}}),/版本|账户/);assert.throws(()=>review({...x,reservations:{...x.reservations,events:[]}}),/证据|冻结/);assert.throws(()=>review({...x,account:{...x.account,cash:'951'}}),/余额|账本/);});
 test('missing costs remain unknown and empty accounts do not imply performance',()=>{const x=fixture();delete x.history.entries[0].result.result.fees;const out=review(x);assert.equal(out.recordedFees,null);assert.equal(out.realizedPnl,null);assert.match(out.reason,/未知|缺失/);const emptyInput={currency:'USD',account:{...x.account,revision:0,cash:'1000'},history:{...x.history,revision:0,entries:[],activeTargetHash:null},reservations:{...x.reservations,journalRevision:0,events:[]}},empty=review(emptyInput);assert.equal(empty.dataStatus,'empty');assert.equal(empty.equity,null);assert.equal(empty.currency,'USD');assert.throws(()=>review({...emptyInput,account:{...emptyInput.account,cash:'NaN'}}),/金额|精度/);});
 test('review exposes whether the original saved evidence remains verifiable',()=>{const x=fixture(),statuses={[x.history.entries[0].contentHash]:'verified',[x.history.entries[1].contentHash]:'needs_review'},out=review({...x,evidenceStatuses:statuses});assert.equal(out.rows[0].evidence.verification,'verified');assert.equal(out.rows[1].evidence.verification,'needs_review');assert.equal(out.rows[2].evidence.verification,'not_applicable');assert.equal(review(x).rows[0].evidence.verification,'unknown');});
+test('a linked book fill uses the saved simulation event time, never the confirmation time',()=>{
+ const x=fixture(),entry=x.history.entries[0],linked=x.reservations.events[0],stamp='2025-12-31T23:59:00.000Z';
+ entry.result.result.fills=[{price:'99.8',quantity:'0.5',fee:'0.1'}];
+ entry.after.lastEvaluateUntil=Date.parse(stamp);
+ linked.eventAt=stamp;linked.input.asOf=stamp;
+ assert.equal(review(x).rows[0].fills[0].time,Date.parse(stamp));
+ linked.input.asOf='2025-12-31T23:58:00.000Z';
+ assert.equal(review(x).rows[0].fills[0].time,null);
+ assert.equal(review(x).rows[1].fills[0].time,null);
+});
