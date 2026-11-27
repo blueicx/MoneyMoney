@@ -1,0 +1,93 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),net=require('node:net');
+const {spawn}=require('node:child_process'),{chromium}=require('playwright');
+const repo=path.resolve(__dirname,'..'),data=fs.mkdtempSync(path.join(os.tmpdir(),'mm-research-diagnostics-'));
+process.env.MONEYMONEY_DATA_DIR=data;
+require('../tests/helpers/offline-drill-guard.cjs');
+const username='research-diagnostics-fixture',password='isolated-diagnostics-fixture-95!';
+async function seed(){
+ const {dataLakeCatalog}=require('../dist/storage/data-lake'),{researchRepository}=require('../dist/features/research-repository');
+ const now=Date.now(),iso=ms=>new Date(ms).toISOString(),checkedAt=iso(now-60000);
+ const samples=[
+  ...Array.from({length:3},(_,i)=>({market:'stocks',sourceId:'shared-fixture',sourceName:'股票保存响应',checkedAt:iso(now-(i+1)*60000),outcome:'empty',latencyMs:40,capabilities:[],detail:'隔离空响应'})),
+  {market:'crypto',sourceId:'shared-fixture',sourceName:'现货保存响应',checkedAt,outcome:'failed',latencyMs:null,capabilities:[],detail:'隔离超时'}];
+ assert.equal(researchRepository.appendSourceHealthSamples(samples),4);
+ dataLakeCatalog.registerInstrument({type:'stock',venue:'us',symbol:'AAPL'});
+ const partition=await dataLakeCatalog.stageBars({market:'stocks',dataset:'bars',instrument:'AAPL',timeframe:'1d',source:'isolated-columns',
+  publishedAt:checkedAt,adjustment:'unadjusted',units:{price:'USD'},rows:[{timestamp:iso(now-120000),open:100,high:101,low:99,close:100,volume:100}]});
+ const partitionPath=fs.realpathSync(partition.path);
+ const rel=path.relative(fs.realpathSync(data),partitionPath);
+ assert.ok(rel&&!rel.startsWith('..')&&!path.isAbsolute(rel),'fixture must belong to isolated data');
+ const source='CBOE Delayed Quotes',year=new Date(now).getUTCFullYear()+1;
+ const option=dataLakeCatalog.saveOptionsChainSnapshot({market:'options',instrument:'option:cboe:AAPL',underlyingMarket:'stocks',source,
+  fetchedAt:checkedAt,mode:'manual',snapshot:{market:'us_equity',source,asset:'AAPL',fetchedAt:checkedAt,spot:100,
+   expiries:[{expiryMs:Date.UTC(year,11,18,21),rows:[{instrumentName:`AAPL${String(year).slice(-2)}1218P00100000`,strike:100,optionType:'put',bidPrice:3,askPrice:3.2}]}]}});
+ const optionPath=fs.realpathSync(dataLakeCatalog.optionSnapshotRecord(option.id).path),optionRel=path.relative(fs.realpathSync(data),optionPath);
+ assert.ok(optionRel&&!optionRel.startsWith('..')&&!path.isAbsolute(optionRel),'options fixture must belong to isolated data');
+ fs.renameSync(optionPath,optionPath+'.isolated-unavailable');
+ dataLakeCatalog.close();
+}
+async function main(){
+ await seed();
+ const probe=net.createServer();await new Promise((resolve,reject)=>{probe.once('error',reject);probe.listen(0,'127.0.0.1',resolve);});
+ const port=probe.address().port;await new Promise(resolve=>probe.close(resolve));
+ const base='http://127.0.0.1:'+port,env={...process.env};
+ for(const name of Object.keys(env))if(/TOKEN|API_KEY|SECRET|TELEGRAM|WEBHOOK|PRIVATE_KEY/i.test(name))delete env[name];
+ delete env.NODE_OPTIONS;
+ Object.assign(env,{APP_HOST:'127.0.0.1',APP_PORT:String(port),MONEYMONEY_DATA_DIR:data,MONEYMONEY_LOGIN_USER:username,
+  MONEYMONEY_LOGIN_PASS:password,MONEYMONEY_JWT_SECRET:'isolated-diagnostics-auth-0123456789abcdef',MONEYMONEY_DISABLE_GURU_REFRESH:'true',
+  MONEYMONEY_DISABLE_HISTORY_CAPTURE:'true',MONEYMONEY_KLINE_STREAM_ENABLED:'false',AI_PAPER_TRADING_ENABLED:'false',
+  TELEGRAM_POLLING_ENABLED:'false',TELEGRAM_NETWORK_ENABLED:'false'});
+ const serverLog=fs.openSync(path.join(data,'server.log'),'a');
+ const child=spawn(process.execPath,['--require',path.join(repo,'tests/helpers/offline-drill-guard.cjs'),path.join(repo,'dist/web/server.js')],
+  {cwd:data,env,stdio:['ignore',serverLog,serverLog],windowsHide:true});let browser;
+ try{
+  let ready=false;
+  for(let i=0;i<100;i++){
+   if(child.exitCode!==null)throw Error('isolated service exited');
+   try{if((await fetch(base+'/api/health/live')).ok){ready=true;break;}}catch{}
+   await new Promise(resolve=>setTimeout(resolve,150));
+  }
+  assert.ok(ready);
+  browser=await chromium.launch({channel:process.env.MONEYMONEY_SMOKE_BROWSER||'chrome'});
+  const context=await browser.newContext({viewport:{width:390,height:844},hasTouch:true,serviceWorkers:'block'});
+  assert.equal((await context.request.post(base+'/api/auth/login',{data:{username,password}})).status(),200);
+  const page=await context.newPage(),requests=[];
+  page.on('request',r=>{if(r.url().includes('/api/evidence-gaps')||r.url().includes('/api/source-health/dashboard'))requests.push(r.method());});
+  await page.goto(base+'/?market=stocks&workspace=research-lab',{waitUntil:'domcontentloaded'});
+  const panel=page.locator('[data-research-diagnostics]');await panel.locator(':scope > summary').click();
+  assert.equal(requests.length,0,'opening diagnostics does not load anything automatically');
+  const load=panel.locator('button[type=submit]');await load.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));await load.tap();
+  const gapResponse=await context.request.get(base+'/api/evidence-gaps');
+  assert.equal(gapResponse.status(),200,await gapResponse.text());
+  const gaps=(await gapResponse.json()).rows;
+  const stockGap=gaps.find(row=>row.market==='stocks'&&row.instrument==='AAPL');
+  assert.equal(stockGap?.coverage,'unknown');
+  assert.match(stockGap.reason,/未核验文件当前是否可读/);
+  assert.equal(gaps.find(row=>row.market==='options'&&row.instrument==='option:cboe:AAPL')?.coverage,'unavailable');
+  await panel.getByText('股票 · AAPL · 未知',{exact:true}).waitFor();
+  const csv=panel.locator('[data-diagnostic-csv]'),href=await csv.getAttribute('href');
+  assert.equal(href,'/api/evidence-gaps?market=stocks&format=csv');
+  const file=await context.request.get(base+href);assert.equal(file.status(),200);assert.match(await file.text(),/AAPL/);
+  await panel.locator('[name=scope]').selectOption('all');await load.click();
+  await panel.getByText('期权 · option:cboe:AAPL · 不可用',{exact:true}).waitFor();
+  await panel.locator('[name=kind]').selectOption('health');await panel.locator('[name=scope]').selectOption('all');await load.click();
+  const detail=panel.locator('details').filter({hasText:'股票保存响应'});
+  await detail.locator('summary').click();await panel.getByText(/响应成功率 100.0% · 响应中有数据 0.0%/).waitFor();
+  await panel.locator('summary').filter({hasText:'现货保存响应'}).waitFor();
+  assert.deepEqual(requests,['GET','GET','GET']);
+  for(const theme of ['light','dark','money'])for(const width of [375,390,1003,1440]){
+   await page.setViewportSize({width,height:844});
+   await page.evaluate(t=>t==='light'?document.documentElement.removeAttribute('data-theme'):document.documentElement.setAttribute('data-theme',t),theme);
+   assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1),theme+' '+width+' diagnostics fit');
+  }
+  await page.setViewportSize({width:390,height:844});await detail.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
+  await page.screenshot({path:path.join(data,'source-health-money-390.png')});
+  const guest=await browser.newContext();try{
+   assert.equal((await guest.request.post(base+'/api/auth/guest')).status(),200);
+   assert.equal((await guest.request.get(base+href)).status(),403);
+   assert.equal((await guest.request.get(base+'/api/source-health/dashboard?windowDays=7')).status(),403);
+  }finally{await guest.close();}
+  console.log(JSON.stringify({status:'passed',artifacts:data}));
+ }finally{if(browser)await browser.close();child.kill('SIGTERM');fs.closeSync(serverLog);}
+}
+main().catch(error=>{console.error(error.message,'artifacts: '+data);process.exitCode=1;});

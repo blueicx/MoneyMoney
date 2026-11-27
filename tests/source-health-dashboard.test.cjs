@@ -50,3 +50,23 @@ test('out-of-window observations are excluded', () => {
   });
   assert.equal(dashboard.sources.length, 0);
 });
+
+test('a provider ID used in two market scopes keeps independent response and data coverage',()=>{
+ const one={market:'stocks',sourceId:'shared-feed',sourceName:'股市同源',ok:true,outcome:'empty',latencyMs:40,reason:null};
+ const two={market:'crypto',sourceId:'shared-feed',sourceName:'现货同源',ok:false,outcome:'failed',latencyMs:null,reason:'timeout'};
+ const observations=[...Array.from({length:3},(_,i)=>({...one,at:new Date(now-i*1000).toISOString()})),{...two,at:new Date(now).toISOString()}];
+ const dashboard=buildSourceHealthDashboard({observations,now});
+ assert.equal(dashboard.sources.length,2);
+ const stocks=dashboard.sources.find(x=>x.market==='stocks'),crypto=dashboard.sources.find(x=>x.market==='crypto');
+ assert.equal(stocks.samples,3);assert.equal(stocks.successRate,1);
+ assert.equal(stocks.successfulEmptyResponses,3);assert.equal(stocks.dataCoverageRate,0);
+ assert.equal(crypto.samples,1);assert.equal(crypto.status,'unknown');assert.equal(crypto.successRate,0);
+ assert.equal(crypto.dataCoverageRate,null);
+});
+
+test('legacy successful responses are not assumed to contain data',()=>{
+ const result=buildSourceHealthDashboard({observations:[sample('legacy',1,true,90)],now}).sources[0];
+ assert.equal(result.successfulEmptyResponses,0);
+ assert.equal(result.successfulResponseDataUnknown,1);
+ assert.equal(result.dataCoverageRate,null);
+});

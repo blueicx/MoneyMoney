@@ -14,6 +14,7 @@ export interface SourceHealthObservation {
   ok: boolean;
   latencyMs: number | null;
   reason: string | null;
+  outcome?: 'success' | 'empty' | 'failed';
 }
 
 export interface SourceHealthSummary {
@@ -23,6 +24,10 @@ export interface SourceHealthSummary {
   status: 'live' | 'degraded' | 'unavailable' | 'unknown';
   samples: number;
   successRate: number | null;
+  successfulDataResponses: number;
+  successfulEmptyResponses: number;
+  successfulResponseDataUnknown: number;
+  dataCoverageRate: number | null;
   latencyP50Ms: number | null;
   latencyP95Ms: number | null;
   lastOkAt: string | null;
@@ -76,17 +81,24 @@ export function buildSourceHealthDashboard(input: {
     const at = Date.parse(observation.at);
     if (!Number.isFinite(at)) throw new Error('健康观测时间无效');
     if (at < from || at > now + 1000) return;
-    const list = groups.get(observation.sourceId) ?? [];
+    const group = JSON.stringify([observation.market, observation.sourceId]);
+    const list = groups.get(group) ?? [];
     list.push(observation);
-    groups.set(observation.sourceId, list);
+    groups.set(group, list);
   });
-  const sources: SourceHealthSummary[] = [...groups.entries()].map(([sourceId, rows]) => {
+  const sources: SourceHealthSummary[] = [...groups.values()].map(rows => {
+    const sourceId=rows[0].sourceId;
     const sortedByTime = rows.slice().sort((a, b) => a.at.localeCompare(b.at));
     const successful = sortedByTime.filter(row => row.ok);
     const failures = sortedByTime.filter(row => !row.ok);
     const latencies = sortedByTime.map(row => row.latencyMs).filter((value): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0).sort((a, b) => a - b);
     const samples = sortedByTime.length;
     const successRate = samples ? Number((successful.length / samples).toFixed(4)) : null;
+    const successfulDataResponses=successful.filter(row=>row.outcome==='success').length;
+    const successfulEmptyResponses=successful.filter(row=>row.outcome==='empty').length;
+    const successfulResponseDataUnknown=successful.length-successfulDataResponses-successfulEmptyResponses;
+    const dataCoverageRate=successful.length&&successfulResponseDataUnknown===0
+      ? Number((successfulDataResponses/successful.length).toFixed(4)) : null;
     const latencyP50Ms = quantile(latencies, 0.5);
     const latencyP95Ms = quantile(latencies, 0.95);
     const reasonCounts = new Map<string, number>();
@@ -107,13 +119,17 @@ export function buildSourceHealthDashboard(input: {
       status,
       samples,
       successRate,
+      successfulDataResponses,
+      successfulEmptyResponses,
+      successfulResponseDataUnknown,
+      dataCoverageRate,
       latencyP50Ms: latencyP50Ms === null ? null : Number(latencyP50Ms.toFixed(1)),
       latencyP95Ms: latencyP95Ms === null ? null : Number(latencyP95Ms.toFixed(1)),
       lastOkAt: successful[successful.length - 1]?.at ?? null,
       lastFailureAt: failures[failures.length - 1]?.at ?? null,
       failureReasons: [...reasonCounts.entries()].map(([reason, count]) => ({ reason, count })).sort((a, b) => b.count - a.count),
     };
-  }).sort((left, right) => left.status.localeCompare(right.status) || left.sourceId.localeCompare(right.sourceId));
+  }).sort((left, right) => left.status.localeCompare(right.status) || left.market.localeCompare(right.market) || left.sourceId.localeCompare(right.sourceId));
   const thresholds = { successRate: successRateThreshold, latencyP95Ms: latencyP95ThresholdMs };
   const payload = {
     generatedAt: new Date(now).toISOString(),

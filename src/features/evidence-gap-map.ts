@@ -103,7 +103,8 @@ export function buildEvidenceGapMap(input: readonly unknown[], now = Date.now())
 export function renderEvidenceGapCsv(map: EvidenceGapMap): string {
   const header = ['id', 'market', 'instrument', 'source', 'kind', 'coverage', 'reason', 'observedAt', 'detail'];
   const escape = (value: string | null | undefined) => {
-    const text = value == null ? '' : String(value);
+    const raw = value == null ? '' : String(value);
+    const text = /^[\u0000-\u0020]*[=+\-@]/.test(raw)||/^[\t\r\n]/.test(raw)?"'"+raw:raw;
     return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
   };
   return [header.join(','), ...map.rows.map(row => header.map(key => escape((row as unknown as Record<string, string | null | undefined>)[key])).join(','))].join('\n');

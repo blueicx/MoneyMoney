@@ -309,6 +309,7 @@ import { ResearchContextLedger, executeRecordedTrial } from '../features/researc
 import { HistoricalUniverseStore } from '../features/historical-universe';
 import { createHistoricalUniverseRouter } from './historical-universe-routes';
 import { createInsightRouter } from './insight-routes';
+import type { SourceHealthObservation } from '../features/source-health-dashboard';
 import { createAnalysisPreviewRouter } from './analysis-preview-routes';
 import { buildSavedSignalBoard } from '../features/saved-signal-board';
 import { buildSavedCorrelation } from '../features/saved-correlation';
@@ -875,17 +876,17 @@ const recoveryJournalRoot=path.resolve(DATA_ROOT);
 const recoveryJournal=new OptionRecoveryJournal(relative=>{const target=path.resolve(recoveryJournalRoot,relative);if(target!==recoveryJournalRoot&&!target.startsWith(recoveryJournalRoot+path.sep))throw Error('恢复日志路径越界');return target;});
 app.use('/api',createInsightRouter({
   adminOnly,
-  gapRows:()=>{
+  gapRows:market=>{
     const gaps:Array<Record<string,unknown>>=[];
-    for(const row of dataLakeCatalog.listCoverage()){
+    for(const row of dataLakeCatalog.listCoverage(market)){
       if(gaps.length>=400)break;
       const base={market:row.market,instrument:row.instrument,source:'MoneyMoney 本地数据湖',kind:'data-lake-coverage',observedAt:row.availableLatestPublishedAt??null};
       const id=`coverage:${row.market}:${row.instrument}:${row.dataset}:${row.timeframe}`;
       if(row.dataStatus==='unavailable')gaps.push({...base,id:id+':unavailable',coverage:'unavailable',reason:row.reason||'数据湖分区不可读'});
       else if((row.unavailablePartitionCount??0)>0)gaps.push({...base,id:id+':partial',coverage:'partial',reason:`不可读分区 ${row.unavailablePartitionCount} 个`});
-      else if(!row.availableLatestPublishedAt)gaps.push({...base,id:id+':unknown',coverage:'unknown',reason:'目录存在但没有可读的最新分区'});
+      else if(!row.availableLatestPublishedAt)gaps.push({...base,id:id+':unknown',coverage:'unknown',reason:'目录已登记，但此类记录未核验文件当前是否可读'});
     }
-    try{for(const universe of historicalUniverseStore.list(new Date().toISOString())){const missing=universe.members.filter(member=>!member.industry).length;if(missing&&gaps.length<500)gaps.push({id:`universe:${universe.id}:industry`,market:'stocks',instrument:null,source:universe.source.name||'点时成员存档',kind:'universe-industry',coverage:'unknown',reason:`${missing} 个成员缺少行业证据`,observedAt:universe.observedAt});}}catch{}
+    if(!market||market==='stocks'){try{for(const universe of historicalUniverseStore.list(new Date().toISOString())){const missing=universe.members.filter(member=>!member.industry).length;if(missing&&gaps.length<500)gaps.push({id:`universe:${universe.id}:industry`,market:'stocks',instrument:null,source:universe.source.name||'点时成员存档',kind:'universe-industry',coverage:'unknown',reason:`${missing} 个成员缺少行业证据`,observedAt:universe.observedAt});}}catch{}}
     return gaps;
   },
   searchDocuments:()=>{
@@ -902,12 +903,16 @@ app.use('/api',createInsightRouter({
     try{for(const op of recoveryJournal.readAll().operations)entries.push({id:'option-recovery:'+op.id,at:op.updatedAt,action:'option-recovery-'+op.state,detail:JSON.stringify({instrument:op.instrument,snapshotId:op.snapshotId,market:'options'}),actor:null});}catch{}
     return entries;
   },
-  sourceObservations:()=>{
-    const to=new Date(),from=new Date(to.getTime()-30*86_400_000),rows:Array<{sourceId:string;sourceName:string;market:string;at:string;ok:boolean;latencyMs:number|null;reason:string|null}>=[];
-    for(const market of ['stocks','options','crypto','prediction']){
-      try{for(const sample of researchRepository.listSourceHealthSamples(market,from.toISOString(),to.toISOString())){if(sample.outcome==='unconfigured')continue;rows.push({sourceId:sample.sourceId,sourceName:sample.sourceName,market:sample.market,at:sample.checkedAt,ok:sample.outcome!=='failed',latencyMs:sample.latencyMs,reason:sample.outcome==='failed'?sample.detail:null});}}catch{}
+  sourceObservations:selected=>{
+    const to=new Date(),from=new Date(to.getTime()-30*86_400_000),rows:SourceHealthObservation[]=[];
+    for(const market of selected?[selected]:MARKET_IDS){
+      try{for(const sample of researchRepository.listSourceHealthSamples(market,from.toISOString(),to.toISOString(),selected?20000:5000)){
+       const outcome=sample.outcome;if(outcome!=='success'&&outcome!=='empty'&&outcome!=='failed')continue;
+       rows.push({sourceId:sample.sourceId,sourceName:sample.sourceName,market:sample.market,at:sample.checkedAt,outcome,
+        ok:outcome!=='failed',latencyMs:sample.latencyMs,reason:outcome==='failed'?sample.detail:null});
+      }}catch{}
     }
-    return rows.slice(-20000);
+    return rows;
   },
 }));
 app.use('/api/analysis',createAnalysisPreviewRouter({adminOnly,csrfValid:verifyCsrfRequest,

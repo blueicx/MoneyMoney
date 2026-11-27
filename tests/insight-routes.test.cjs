@@ -82,3 +82,32 @@ test('the insight router leaves unrelated api paths untouched', async () => {
     assert.equal((await response.json()).passthrough, true);
   });
 });
+
+test('all private insight handlers enforce admin access for every spelling Express accepts', async () => {
+  await withServer(async base => {
+    for (const path of ['/evidence-gaps', '/workspace/search?q=aapl', '/audit/timeline', '/source-health/dashboard']) {
+      const [route, query] = path.split('?');
+      for (const spelling of [route, route.toUpperCase(), route.toUpperCase()+'/']) {
+        const url = base+'/api'+spelling+(query?'?'+query:'');
+        const guest = await fetch(url);
+        assert.equal(guest.status, 403, spelling);
+        assert.equal(guest.headers.get('cache-control'),'private, no-store');
+        assert.equal((await fetch(url, {headers:{'x-test-role':'admin'}})).status,200,spelling);
+      }
+    }
+  });
+});
+
+test('scoped diagnostics use exactly the same market in JSON and CSV',async()=>{
+ await withServer(async base=>{
+  const headers={'x-test-role':'admin'};
+  const byStocks=await (await fetch(base+'/api/evidence-gaps?market=stocks',{headers})).json();
+  const byCrypto=await (await fetch(base+'/api/evidence-gaps?market=crypto',{headers})).json();
+  assert.equal(byStocks.market,'stocks');assert.equal(byStocks.total,1);
+  assert.equal(byCrypto.market,'crypto');assert.equal(byCrypto.total,0);
+  assert.doesNotMatch(await (await fetch(base+'/api/evidence-gaps?market=crypto&format=csv',{headers})).text(),/AAPL/);
+  const health=await (await fetch(base+'/api/source-health/dashboard?market=crypto&windowDays=1',{headers})).json();
+  assert.equal(health.market,'crypto');assert.deepEqual(health.sources,[]);
+  assert.equal((await fetch(base+'/api/evidence-gaps?market=bogus',{headers})).status,400);
+ });
+});

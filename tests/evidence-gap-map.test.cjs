@@ -41,3 +41,9 @@ test('empty input is empty, invalid input is unavailable', () => {
   assert.equal(buildEvidenceGapMap([], now).dataStatus, 'empty');
   assert.equal(buildEvidenceGapMap([{ bogus: true }], now).dataStatus, 'unavailable');
 });
+
+test('free text is retained in JSON but exported to CSV as inert cells',()=>{
+ const map=buildEvidenceGapMap([{id:'gap',market:'stocks',instrument:null,source:'saved',kind:'coverage',coverage:'unknown',reason:' =1+1',observedAt:null}]);
+ assert.equal(map.rows[0].reason,'=1+1');
+ assert.match(renderEvidenceGapCsv(map),/,'=1\+1,/);
+});

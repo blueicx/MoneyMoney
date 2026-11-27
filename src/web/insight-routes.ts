@@ -4,6 +4,7 @@ import { buildEvidenceGapMap, renderEvidenceGapCsv } from '../features/evidence-
 import { buildWorkspaceSearchIndex, searchWorkspaceIndex, type WorkspaceSearchDocument } from '../features/workspace-search';
 import { buildAuditTimeline, renderAuditCsv, type RawAuditEntry } from '../features/audit-timeline';
 import { buildSourceHealthDashboard, type SourceHealthObservation } from '../features/source-health-dashboard';
+import { EVIDENCE_MARKETS,type EvidenceMarket } from '../features/evidence-contract';
 
 /**
  * Read-only insight endpoints: methodology, evidence gaps, cross-project
@@ -13,10 +14,10 @@ import { buildSourceHealthDashboard, type SourceHealthObservation } from '../fea
 
 export interface InsightDependencies {
   adminOnly(req: express.Request, res: express.Response): boolean;
-  gapRows(): unknown[];
+  gapRows(market?:EvidenceMarket): unknown[];
   searchDocuments(): WorkspaceSearchDocument[];
   auditEntries(): RawAuditEntry[];
-  sourceObservations(): SourceHealthObservation[];
+  sourceObservations(market?:EvidenceMarket): SourceHealthObservation[];
   now?: () => number;
 }
 
@@ -24,15 +25,19 @@ export function createInsightRouter(deps: InsightDependencies) {
   const router = express.Router();
   const clock = deps.now ?? Date.now;
   const fail = (res: express.Response, error: unknown, status = 400) => res.status(status).json({ success: false, dataStatus: 'unavailable', reason: error instanceof Error ? error.message : '研究洞察不可用' });
+  const marketScope=(req:express.Request)=>{
+    const value=req.query.market;
+    if(value!==undefined&&(typeof value!=='string'||!EVIDENCE_MARKETS.includes(value as EvidenceMarket)))throw Error('市场筛选无效');
+    return value as EvidenceMarket|undefined;
+  };
   const privatePaths = ['/evidence-gaps', '/workspace/search', '/audit/timeline', '/source-health/dashboard'];
-  router.use((req, res, next) => {
-    const isMethodology = req.path === '/methodology' || req.path.startsWith('/methodology/');
-    const owned = isMethodology || privatePaths.some(prefix => req.path === prefix || req.path.startsWith(prefix + '/'));
-    if (!owned) return next();
+  router.use('/methodology', (_req, res, next) => {
     res.setHeader('Cache-Control', 'private, no-store');
-    if (isMethodology) return next();
-    if (!deps.adminOnly(req, res)) return;
     next();
+  });
+  router.use(privatePaths, (req, res, next) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    if (deps.adminOnly(req, res)) next();
   });
 
   router.get('/methodology', (_req, res) => {
@@ -55,14 +60,15 @@ export function createInsightRouter(deps: InsightDependencies) {
 
   router.get('/evidence-gaps', (req, res) => {
     try {
-      const map = buildEvidenceGapMap(deps.gapRows(), clock());
+      const market=marketScope(req),rows=deps.gapRows(market);
+      const map = buildEvidenceGapMap(market?rows.filter(row=>(row as {market?:string}|null)?.market===market):rows, clock());
       if (req.query.format === 'csv') {
         res.setHeader('Content-Type', 'text/csv; charset=utf-8');
         res.setHeader('Content-Disposition', 'attachment; filename=evidence-gaps.csv');
         return res.status(200).send(renderEvidenceGapCsv(map));
       }
       if (req.query.format !== undefined) throw Error('仅支持 json 或 csv');
-      res.json({ success: true, ...map });
+      res.json({ success: true, market:market||'all', ...map });
     } catch (error) {
       fail(res, error);
     }
@@ -110,10 +116,12 @@ export function createInsightRouter(deps: InsightDependencies) {
 
   router.get('/source-health/dashboard', (req, res) => {
     try {
+      const market=marketScope(req);
       const windowDays = req.query.windowDays === undefined ? 7 : Number(req.query.windowDays);
       if (!Number.isFinite(windowDays) || windowDays <= 0 || windowDays > 30) throw Error('健康窗口必须是 0–30 天');
-      const data = buildSourceHealthDashboard({ observations: deps.sourceObservations(), windowMs: windowDays * 86_400_000, now: clock() });
-      res.json({ success: true, ...data });
+      const observations=deps.sourceObservations(market);
+      const data = buildSourceHealthDashboard({ observations:market?observations.filter(row=>row.market===market):observations, windowMs: windowDays * 86_400_000, now: clock() });
+      res.json({ success: true, market:market||'all', ...data });
     } catch (error) {
       fail(res, error);
     }
