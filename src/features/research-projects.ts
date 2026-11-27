@@ -5,6 +5,7 @@ import {buildProjectRetrospective} from './research-assistance';
 import {preserveResearchSummary} from './research-summary';
 import {buildProjectReport,renderProjectReport} from './project-retrospective-report';
 import {getResearchTemplate} from './research-templates';
+import type {WorkspaceSearchDocument} from './workspace-search';
 
 const markets=['stocks','options','crypto','prediction'];
 const kinds=['evidence','partition','experiment','decision','signal','strategy','account','event','task','study','condition-hit','project-conclusion'];
@@ -40,6 +41,14 @@ export class ResearchProjectStore {
   market(m);if(typeof query!=='string'||query.length>200)throw Error('项目搜索条件无效');
   const q=query.trim().toLowerCase();
   return this.index(m as MarketId).map(row=>this.read(row)).filter(p=>!q||[p.title,p.question,p.hypothesis,p.id,...p.links.map(r=>r.id)].join(' ').toLowerCase().includes(q)).reverse().map(p=>({id:p.id,market:p.market,title:p.title,question:p.question,version:p.version,updatedAt:p.updatedAt,conclusions:p.conclusions.length,openReviews:p.reviews.filter(r=>r.status==='open').length}));
+ }
+ searchDocuments(m:MarketId):WorkspaceSearchDocument[] {
+  return this.index(m).map(id=>{
+   const p=this.read(id);
+   if(p.market!==m)throw Error('研究项目市场不匹配');
+   const text=[p.id,p.question,p.hypothesis,p.counterEvidence,p.acceptance,...p.conclusions.slice(-20).reverse().map(row=>row.text)].join('\n').slice(0,20000);
+   return {id:p.id,type:'project',market:m,title:p.title,text,updatedAt:p.updatedAt,projectId:p.id,ownerAdmin:true};
+  });
  }
  create(input:{market:string;title:string;question:string;hypothesis:string;counterEvidence:string;acceptance:string;templateRef?:string}) {
   if(!input||Object.keys(input).some(k=>!['market','title','question','hypothesis','counterEvidence','acceptance','templateRef'].includes(k)))throw Error('项目不接受额外业务配置');

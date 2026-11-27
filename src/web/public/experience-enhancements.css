@@ -481,6 +481,11 @@ html[data-mm-density="wide"] .workspace-main { padding-inline: clamp(18px,2vw,38
 [data-research-diagnostics] :is(button, select, input) { width: 100%; max-width: 100%; min-width: 0; }
 [data-research-diagnostics] [data-diagnostic-result] { margin-block: 8px; }
 [data-research-diagnostics] [data-diagnostic-csv] { display: inline-block; padding-block: 8px; }
+[data-saved-workspace-search] { min-width: 0; overflow-wrap: anywhere; }
+[data-saved-workspace-search] form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px),1fr)); gap: 8px; align-items: end; }
+[data-saved-workspace-search] form > label { display: grid; gap: 4px; min-width: 0; }
+[data-saved-workspace-search] :is(button, select, input) { width: 100%; max-width: 100%; min-width: 0; min-height: 40px; }
+[data-saved-workspace-search] [data-search-more][hidden] { display: none; }
 @media (max-width: 600px) {
   [data-simulation-mark-attribution] :is(button, select, input) { min-height: 44px; }
   [data-project-template-wizard] :is(button, select, [data-project-template-ack-label]), [data-project-template-pinned] button { min-height: 44px; }

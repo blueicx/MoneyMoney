@@ -24,6 +24,7 @@ export interface WorkspaceSearchDocument {
 
 export interface WorkspaceSearchIndex {
   digest: string;
+  latestUpdatedAt: number;
   documents: WorkspaceSearchDocument[];
 }
 
@@ -33,6 +34,7 @@ export interface SearchOptions {
   from?: string;
   to?: string;
   limit?: number;
+  offset?: number;
   now?: number;
 }
 
@@ -85,7 +87,22 @@ export function buildWorkspaceSearchIndex(input: readonly unknown[]): WorkspaceS
     seen.add(key);
     return document;
   });
-  return { digest: createHash('sha256').update(JSON.stringify(documents)).digest('hex'), documents };
+  documents.sort((a,b)=>a.market.localeCompare(b.market)||a.type.localeCompare(b.type)||a.id.localeCompare(b.id));
+  return { digest: createHash('sha256').update(JSON.stringify(documents)).digest('hex'),
+    latestUpdatedAt: documents.reduce((latest,row)=>Math.max(latest,Date.parse(row.updatedAt)),0), documents };
+}
+
+/** Admin-only derived data. The caller supplies fresh, eligible source rows on every read. */
+export function createWorkspaceSearchIndexCache() {
+  let prior: { manifest:string; index:WorkspaceSearchIndex }|undefined;
+  return (input:readonly WorkspaceSearchDocument[]):WorkspaceSearchIndex=>{
+    const ordered=[...input].sort((a,b)=>a.market.localeCompare(b.market)||a.type.localeCompare(b.type)||a.id.localeCompare(b.id));
+    const manifest=createHash('sha256').update(JSON.stringify(ordered)).digest('hex');
+    if(prior?.manifest===manifest)return prior.index;
+    const index=buildWorkspaceSearchIndex(ordered);
+    prior={manifest,index};
+    return index;
+  };
 }
 
 function snippet(text: string, terms: readonly string[]): string {
@@ -101,16 +118,19 @@ export function searchWorkspaceIndex(
   query: string,
   canRead: (document: WorkspaceSearchDocument) => boolean,
   options: SearchOptions = {},
-): { query: string; total: number; truncated: boolean; indexDigest: string; hits: SearchHit[] } {
+): { query: string; total: number; truncated: boolean; indexDigest: string; offset:number; nextOffset:number|null; hits: SearchHit[] } {
   if (!index || typeof index !== 'object' || !Array.isArray(index.documents)) throw new Error('检索索引不可用');
   if (typeof query !== 'string' || !query.trim() || query.length > 200) throw new Error('检索词必须为 1–200 字');
   if (typeof canRead !== 'function') throw new Error('检索缺少权限判断');
   const limit = options.limit === undefined ? 30 : options.limit;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error('检索条数必须是 1–100 的整数');
+  const offset=options.offset??0;
+  if(!Number.isSafeInteger(offset)||offset<0||offset>5000)throw new Error('检索偏移无效');
   const from = options.from === undefined ? null : Date.parse(options.from);
   const to = options.to === undefined ? null : Date.parse(options.to);
   if (from !== null && !Number.isFinite(from)) throw new Error('起始时间无效');
   if (to !== null && !Number.isFinite(to)) throw new Error('结束时间无效');
+  if(from!==null&&to!==null&&from>to)throw new Error('起始时间不能晚于结束时间');
   const types = options.types === undefined ? null : new Set(options.types);
   if (types && [...types].some(type => !SEARCH_DOCUMENT_TYPES.includes(type as SearchDocumentType))) throw new Error('检索类型无效');
   const market = options.market;
@@ -118,13 +138,13 @@ export function searchWorkspaceIndex(
   const terms = [...new Set(query.toLowerCase().split(/\s+/).filter(Boolean))];
   const now = options.now ?? Date.now();
   const hits: SearchHit[] = [];
-  index.documents.forEach(document => {
+  const visible=index.documents.filter(canRead);
+  visible.forEach(document => {
     if (market && document.market !== market) return;
     if (types && !types.has(document.type)) return;
     const updated = Date.parse(document.updatedAt);
     if (from !== null && updated < from) return;
     if (to !== null && updated > to) return;
-    if (!canRead(document)) return;
     const haystack = `${document.title}\n${document.text}`.toLowerCase();
     if (!terms.every(term => haystack.includes(term))) return;
     const titleLower = document.title.toLowerCase();
@@ -145,5 +165,7 @@ export function searchWorkspaceIndex(
     });
   });
   hits.sort((left, right) => right.score - left.score || right.updatedAt.localeCompare(left.updatedAt) || left.id.localeCompare(right.id));
-  return { query, total: hits.length, truncated: hits.length > limit, indexDigest: index.digest, hits: hits.slice(0, limit) };
+  const nextOffset=offset+limit<hits.length?offset+limit:null;
+  const indexDigest=visible.length===index.documents.length?index.digest:createHash('sha256').update(JSON.stringify(visible)).digest('hex');
+  return { query, total: hits.length, truncated: nextOffset!==null, indexDigest, offset, nextOffset, hits: hits.slice(offset, offset+limit) };
 }

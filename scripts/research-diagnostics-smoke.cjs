@@ -7,6 +7,7 @@ const username='research-diagnostics-fixture',password='isolated-diagnostics-fix
 async function seed(){
  const {dataLakeCatalog}=require('../dist/storage/data-lake'),{researchRepository}=require('../dist/features/research-repository');
  const {stateStore}=require('../dist/storage/sqlite-state');
+ const {ResearchProjectStore}=require('../dist/features/research-projects');
  const now=Date.now(),iso=ms=>new Date(ms).toISOString(),checkedAt=iso(now-60000);
  const samples=[
   ...Array.from({length:3},(_,i)=>({market:'stocks',sourceId:'shared-fixture',sourceName:'股票保存响应',checkedAt:iso(now-(i+1)*60000),outcome:'empty',latencyMs:40,capabilities:[],detail:'隔离空响应'})),
@@ -27,6 +28,9 @@ async function seed(){
  fs.renameSync(optionPath,optionPath+'.isolated-unavailable');
  stateStore.appendAudit({id:'isolated-audit-entry',at:'2026-01-03T08:00:00.000Z',action:'research-collaboration-grant',
   detail:JSON.stringify({actor:'isolated-editor',projectId:'isolated-project-one',market:'stocks'})});
+ const projects=new ResearchProjectStore(stateStore,()=>null);
+ for(let i=0;i<26;i++)projects.create({market:i===0?'crypto':'stocks',title:'隔离分页项目 '+i,question:'保存的干预研究',
+  hypothesis:i===0?'只有加密项目具有隔离假设证据':'隔离流程',counterEvidence:'未确认',acceptance:'分页无重复'});
  dataLakeCatalog.close();
  stateStore.close();
 }
@@ -105,11 +109,40 @@ async function main(){
   await page.setViewportSize({width:390,height:844});await audit.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
   await page.screenshot({path:path.join(data,'audit-money-390.png')});
   assert.deepEqual(requests,['GET','GET','GET','GET']);
+  await panel.locator(':scope > summary').click();
+  const search=page.locator('[data-saved-workspace-search]');await search.locator(':scope > summary').click();
+  await search.locator('[name=q]').fill('隔离分页项目');
+  await search.locator('[name=type]').selectOption('project');
+  const searchLoad=search.locator('button[type=submit]');
+  await searchLoad.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));await searchLoad.tap();
+  await search.getByRole('status').filter({hasText:'已显示 25 条，共 26 条匹配'}).waitFor();
+  const next=search.locator('[data-search-more]');
+  await next.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));await next.tap();
+  await search.getByRole('status').filter({hasText:'已显示 26 条，共 26 条匹配'}).waitFor();
+  const ids=await search.locator('[data-diagnostic-result] code').allTextContents();
+  assert.equal(new Set(ids).size,26);
+  const stale=await context.request.get(base+'/api/workspace/search?'+new URLSearchParams({q:'隔离分页项目',offset:'25',indexDigest:'0'.repeat(64)}));
+  assert.equal(stale.status(),409);assert.match((await stale.json()).reason,/保存记录已变化/);
+  await search.locator('[name=q]').fill('隔离假设证据');await searchLoad.click();
+  const cryptoProject=search.locator('details').filter({hasText:'虚拟币 · 研究项目 · 隔离分页项目 0'});
+  await cryptoProject.locator('summary').click();
+  assert.match(await cryptoProject.innerText(),/隔离假设证据/);
+  for(const theme of ['light','dark','money'])for(const width of [375,390,1003,1440]){
+   await page.setViewportSize({width,height:844});
+   await page.evaluate(t=>t==='light'?document.documentElement.removeAttribute('data-theme'):document.documentElement.setAttribute('data-theme',t),theme);
+   assert.ok(await search.evaluate(el=>el.scrollWidth<=el.clientWidth+1),theme+' '+width+' search fits');
+  }
+  await page.setViewportSize({width:390,height:844});await cryptoProject.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
+  await page.screenshot({path:path.join(data,'workspace-search-money-390.png')});
+  await cryptoProject.getByRole('button',{name:'打开项目'}).click();
+  await page.locator('#market-workspace-shell[data-market-scope="crypto"]').waitFor();
+  await page.locator('[data-project-detail]').getByRole('heading',{name:'隔离分页项目 0 · v1'}).waitFor();
   const guest=await browser.newContext();try{
    assert.equal((await guest.request.post(base+'/api/auth/guest')).status(),200);
    assert.equal((await guest.request.get(base+href)).status(),403);
    assert.equal((await guest.request.get(base+'/api/source-health/dashboard?windowDays=7')).status(),403);
    assert.equal((await guest.request.get(base+auditCsv)).status(),403);
+   assert.equal((await guest.request.get(base+'/api/workspace/search?q=fixture')).status(),403);
   }finally{await guest.close();}
   console.log(JSON.stringify({status:'passed',artifacts:data}));
  }finally{if(browser)await browser.close();child.kill('SIGTERM');fs.closeSync(serverLog);}

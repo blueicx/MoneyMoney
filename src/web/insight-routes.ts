@@ -1,7 +1,7 @@
 import express from 'express';
 import { getMethodology, listMethodologies, methodologyCatalogDigest } from '../features/methodology-catalog';
 import { buildEvidenceGapMap, renderEvidenceGapCsv } from '../features/evidence-gap-map';
-import { buildWorkspaceSearchIndex, searchWorkspaceIndex, type WorkspaceSearchDocument } from '../features/workspace-search';
+import { createWorkspaceSearchIndexCache, searchWorkspaceIndex, type WorkspaceSearchDocument } from '../features/workspace-search';
 import { buildAuditTimeline, renderAuditCsv, type RawAuditEntry } from '../features/audit-timeline';
 import { buildSourceHealthDashboard, type SourceHealthObservation } from '../features/source-health-dashboard';
 import { EVIDENCE_MARKETS,type EvidenceMarket } from '../features/evidence-contract';
@@ -24,6 +24,7 @@ export interface InsightDependencies {
 export function createInsightRouter(deps: InsightDependencies) {
   const router = express.Router();
   const clock = deps.now ?? Date.now;
+  const searchIndex = createWorkspaceSearchIndexCache();
   const fail = (res: express.Response, error: unknown, status = 400) => res.status(status).json({ success: false, dataStatus: 'unavailable', reason: error instanceof Error ? error.message : '研究洞察不可用' });
   const marketScope=(req:express.Request)=>{
     const value=req.query.market;
@@ -76,14 +77,24 @@ export function createInsightRouter(deps: InsightDependencies) {
 
   router.get('/workspace/search', (req, res) => {
     try {
-      const index = buildWorkspaceSearchIndex(deps.searchDocuments());
-      const data = searchWorkspaceIndex(index, String(req.query.q ?? ''), () => true, {
-        market: req.query.market === undefined ? undefined : String(req.query.market),
-        types: req.query.types === undefined ? undefined : String(req.query.types).split(',').filter(Boolean),
-        from: req.query.from === undefined ? undefined : String(req.query.from),
-        to: req.query.to === undefined ? undefined : String(req.query.to),
-        limit: req.query.limit === undefined ? undefined : Number(req.query.limit),
-        now: clock(),
+      const stringQuery=(key:string)=>{
+        const value=req.query[key];
+        if(value!==undefined&&typeof value!=='string')throw Error('检索筛选无效');
+        return value as string|undefined;
+      };
+      const q=stringQuery('q')??'',offset=stringQuery('offset'),limit=stringQuery('limit'),expected=stringQuery('indexDigest');
+      if(!q.trim()||q.length>200)throw Error('检索词必须为 1–200 字');
+      if(expected!==undefined&&!/^[a-f0-9]{64}$/.test(expected))throw Error('检索索引标识无效');
+      const index = searchIndex(deps.searchDocuments());
+      if(expected!==undefined&&expected!==index.digest)return fail(res,Error('保存记录已变化，请重新搜索'),409);
+      const data = searchWorkspaceIndex(index, q, row => row.ownerAdmin===true, {
+        market: marketScope(req),
+        types: stringQuery('types')?.split(',').filter(Boolean),
+        from: stringQuery('from'),
+        to: stringQuery('to'),
+        limit: limit===undefined?undefined:Number(limit),
+        offset: offset===undefined?undefined:Number(offset),
+        now: index.latestUpdatedAt,
       });
       res.json({ success: true, dataStatus: data.total ? 'historical' : 'empty', ...data });
     } catch (error) {

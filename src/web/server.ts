@@ -309,6 +309,7 @@ import { ResearchContextLedger, executeRecordedTrial } from '../features/researc
 import { HistoricalUniverseStore } from '../features/historical-universe';
 import { createHistoricalUniverseRouter } from './historical-universe-routes';
 import { createInsightRouter } from './insight-routes';
+import type { WorkspaceSearchDocument } from '../features/workspace-search';
 import type { SourceHealthObservation } from '../features/source-health-dashboard';
 import { createAnalysisPreviewRouter } from './analysis-preview-routes';
 import { buildSavedSignalBoard } from '../features/saved-signal-board';
@@ -890,13 +891,34 @@ app.use('/api',createInsightRouter({
     return gaps;
   },
   searchDocuments:()=>{
-    const docs:Array<Record<string,unknown>>=[];
-    for(const market of ['stocks','options','crypto','prediction']){
-      try{for(const project of researchProjects.list(market)){if(docs.length>=800)break;docs.push({id:project.id,type:'project',market,title:project.title,text:`${project.question||''}`.trim()||project.title,updatedAt:project.updatedAt,projectId:project.id,ownerAdmin:true});}}catch{}
-      try{for(const workspace of decisionIntelligenceStore.listWorkspaces(market as MarketId)){if(docs.length>=1200)break;docs.push({id:workspace.id,type:'workspace',market,title:workspace.name,text:`${workspace.workspace||''} ${(workspace.layers||[]).join(' ')}`.trim()||workspace.name,updatedAt:workspace.updatedAt,ownerAdmin:true});}}catch{}
-      try{for(const evidence of decisionIntelligenceStore.listEvidence(market as MarketId).slice(0,50)){if(docs.length>=1400)break;docs.push({id:evidence.id,type:'evidence',market,title:`${evidence.instrument??''} ${evidence.source.name}`.trim(),text:JSON.stringify(evidence.fields).slice(0,20000),updatedAt:evidence.fetchedAt,ownerAdmin:true});}}catch{}
+    const docs:WorkspaceSearchDocument[]=[],projects=new Map<string,MarketId>();
+    const add=(row:WorkspaceSearchDocument)=>{
+      if(typeof row.id!=='string'||!row.id.trim()||row.id.length>240||typeof row.title!=='string'||!row.title.trim()||!Number.isFinite(Date.parse(row.updatedAt)))return;
+      docs.push({...row,title:row.title.trim().slice(0,240),text:row.text.trim().slice(0,20000)||row.title.trim().slice(0,240)});
+    };
+    for(const market of MARKET_IDS){
+      for(const project of researchProjects.searchDocuments(market)){add(project);projects.set(project.id,market);}
+      for(const workspace of decisionIntelligenceStore.listWorkspaces(market))add({id:workspace.id,type:'workspace',market,title:workspace.name,
+        text:[workspace.id,workspace.workspace,workspace.instrument,(workspace.layers||[]).join(' ')].join(' '),updatedAt:workspace.updatedAt,ownerAdmin:true});
+      for(const evidence of decisionIntelligenceStore.listEvidence(market).slice(0,50))add({id:evidence.id,type:'evidence',market,
+        title:`${evidence.instrument??''} ${evidence.source.name}`.trim(),text:`${evidence.id}\n${JSON.stringify(evidence.fields)}`,updatedAt:evidence.fetchedAt,ownerAdmin:true});
+      for(const record of decisionIntelligenceStore.listDecisions(market).slice(0,50))add({id:record.id,type:'decision',market,
+        title:`${record.instrument} · ${record.direction}`,text:[record.id,record.thesis,record.status,...(record.counterEvidence||[])].join('\n'),
+        updatedAt:record.review?.at||record.createdAt,ownerAdmin:true});
     }
-    return docs as never;
+    const scheduleProjects=new Map(reportScheduleStore.list().map(row=>[row.id,row.projectId]));
+    for(const row of stateStore.listAudits(1000)){
+      if(!/^(research-|report-schedule-)/.test(row.action))continue;
+      let detail:Record<string,unknown>;
+      try{const parsed=JSON.parse(row.detail);if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))continue;detail=parsed;}catch{continue;}
+      const projectId=typeof detail.projectId==='string'?detail.projectId:typeof detail.id==='string'&&row.action.startsWith('report-schedule-')?scheduleProjects.get(detail.id):undefined;
+      const market=projectId?projects.get(projectId):undefined;
+      if(!projectId||!market||(detail.market!==undefined&&detail.market!==market))continue;
+      const report=row.action==='report-schedule-generated';
+      add({id:row.id,type:report?'report':'journal',market,title:report?'本地报告生成记录':row.action,text:`${row.action}\n${row.detail}`,
+        updatedAt:row.at,projectId,ownerAdmin:true});
+    }
+    return docs;
   },
   auditEntries:()=>{
     const entries=stateStore.listAudits(1000).map(row=>({id:row.id,at:row.at,action:row.action,detail:row.detail,actor:null as string|null}));
