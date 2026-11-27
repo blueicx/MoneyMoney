@@ -317,6 +317,7 @@ import { buildSavedCorrelation } from '../features/saved-correlation';
 import { previewSavedPositionSizing } from '../features/saved-position-sizing';
 import { createResearchTemplateRouter } from './research-template-routes';
 import { ReportScheduleStore } from '../features/report-schedules';
+import {renderProjectReport} from '../features/project-retrospective-report';
 import { createReportScheduleRouter } from './report-schedule-routes';
 import { OptionRecoveryJournal } from '../features/option-recovery-journal';
 import { createSharedCapitalRouter } from './shared-capital-routes';
@@ -914,7 +915,7 @@ app.use('/api',createInsightRouter({
       const projectId=typeof detail.projectId==='string'?detail.projectId:typeof detail.id==='string'&&row.action.startsWith('report-schedule-')?scheduleProjects.get(detail.id):undefined;
       const market=projectId?projects.get(projectId):undefined;
       if(!projectId||!market||(detail.market!==undefined&&detail.market!==market))continue;
-      const report=row.action==='report-schedule-generated';
+      const report=['report-schedule-generated','report-schedule-reconciled'].includes(row.action);
       add({id:row.id,type:report?'report':'journal',market,title:report?'本地报告生成记录':row.action,text:`${row.action}\n${row.detail}`,
         updatedAt:row.at,projectId,ownerAdmin:true});
     }
@@ -974,7 +975,10 @@ app.use('/api/analysis',createAnalysisPreviewRouter({adminOnly,csrfValid:verifyC
   }),
   listSignals:(market,instrument)=>decisionIntelligenceStore.listSignalOutcomes(market as MarketId,instrument)}));
 app.use('/api/research/templates',createResearchTemplateRouter({adminOnly,csrfValid:verifyCsrfRequest}));
-const reportScheduleStore=new ReportScheduleStore(stateStore,path.join(DATA_ROOT,'reports','schedules'),(projectId,linkIds)=>({html:researchProjects.exportReport(projectId,linkIds,'html'),json:researchProjects.exportReport(projectId,linkIds,'json')}));
+const reportScheduleStore=new ReportScheduleStore(stateStore,path.join(DATA_ROOT,'reports','schedules'),(projectId,linkIds)=>{
+  const report=researchProjects.report(projectId,linkIds);
+  return {html:renderProjectReport(report),json:JSON.stringify(report,null,2)};
+});
 app.use('/api/report-schedules',createReportScheduleRouter(reportScheduleStore,{adminOnly,csrfValid:verifyCsrfRequest}));
 const reportScheduleTimer=setInterval(()=>{try{reportScheduleStore.runDue();}catch{}},60_000);
 reportScheduleTimer.unref();

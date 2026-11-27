@@ -1,4 +1,5 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),net=require('node:net');
+const {createHash}=require('node:crypto'),{pathToFileURL}=require('node:url');
 const {spawn}=require('node:child_process'),{chromium}=require('playwright');
 const repo=path.resolve(__dirname,'..'),data=fs.mkdtempSync(path.join(os.tmpdir(),'mm-research-diagnostics-'));
 process.env.MONEYMONEY_DATA_DIR=data;
@@ -8,6 +9,9 @@ async function seed(){
  const {dataLakeCatalog}=require('../dist/storage/data-lake'),{researchRepository}=require('../dist/features/research-repository');
  const {stateStore}=require('../dist/storage/sqlite-state');
  const {ResearchProjectStore}=require('../dist/features/research-projects');
+ const {createEvidenceSnapshot}=require('../dist/features/decision-intelligence');
+ const {decisionIntelligenceStore}=require('../dist/features/decision-intelligence-store');
+ const {ReportScheduleStore}=require('../dist/features/report-schedules');
  const now=Date.now(),iso=ms=>new Date(ms).toISOString(),checkedAt=iso(now-60000);
  const samples=[
   ...Array.from({length:3},(_,i)=>({market:'stocks',sourceId:'shared-fixture',sourceName:'股票保存响应',checkedAt:iso(now-(i+1)*60000),outcome:'empty',latencyMs:40,capabilities:[],detail:'隔离空响应'})),
@@ -31,11 +35,24 @@ async function seed(){
  const projects=new ResearchProjectStore(stateStore,()=>null);
  for(let i=0;i<26;i++)projects.create({market:i===0?'crypto':'stocks',title:'隔离分页项目 '+i,question:'保存的干预研究',
   hypothesis:i===0?'只有加密项目具有隔离假设证据':'隔离流程',counterEvidence:'未确认',acceptance:'分页无重复'});
+ const reportEvidence=[1,2].map(i=>decisionIntelligenceStore.saveEvidence(createEvidenceSnapshot({
+  id:'local-report-isolated-'+i,market:'stocks',instrument:'stock:us:AAPL',workspace:'stock-chart',source:{id:'local-report-fixture',name:'已保存隔离证据'},
+  dataStatus:'historical',observedAt:checkedAt,fetchedAt:checkedAt,fields:{close:100+i}
+ })));
+ const reportProjects=new ResearchProjectStore(stateStore,ref=>{
+  const entry=reportEvidence.find(e=>e.id===ref.id);
+  return entry?{market:entry.market,instrument:entry.instrument,hash:entry.hash,updatedAt:entry.fetchedAt}:null;
+ });
+ let reportProject=reportProjects.create({market:'stocks',title:'本地报告隔离项目',question:'验证固定引用报告',hypothesis:'只读取保存内容',counterEvidence:'不接外部来源',acceptance:'HTML 与 JSON Hash 一致'});
+ for(const evidence of reportEvidence)reportProject=reportProjects.link(reportProject.id,reportProject.version,{id:evidence.id,kind:'evidence'});
+ const scheduler=new ReportScheduleStore(stateStore,path.join(data,'reports','schedules'),()=>{throw Error('seed must not render');});
+ const scheduled=scheduler.create({projectId:reportProject.id,linkIds:reportProject.links.map(r=>r.linkId),cadence:'daily',timeOfDay:'00:00',requestId:'isolated-local-report-0001'});
  dataLakeCatalog.close();
  stateStore.close();
+ return scheduled.id;
 }
 async function main(){
- await seed();
+ const scheduleId=await seed();
  const probe=net.createServer();await new Promise((resolve,reject)=>{probe.once('error',reject);probe.listen(0,'127.0.0.1',resolve);});
  const port=probe.address().port;await new Promise(resolve=>probe.close(resolve));
  const base='http://127.0.0.1:'+port,env={...process.env};
@@ -58,7 +75,27 @@ async function main(){
   assert.ok(ready);
   browser=await chromium.launch({channel:process.env.MONEYMONEY_SMOKE_BROWSER||'chrome'});
   const context=await browser.newContext({viewport:{width:390,height:844},hasTouch:true,serviceWorkers:'block'});
-  assert.equal((await context.request.post(base+'/api/auth/login',{data:{username,password}})).status(),200);
+  const login=await context.request.post(base+'/api/auth/login',{data:{username,password}});assert.equal(login.status(),200);
+  const csrf=(await login.json()).csrfToken;
+  assert.equal((await context.request.post(base+'/api/report-schedules/run-due')).status(),403);
+  const run=await context.request.post(base+'/api/report-schedules/run-due',{headers:{'X-CSRF-Token':csrf}});
+  assert.equal(run.status(),200,await run.text());
+  assert.deepEqual((await run.json()).data.generated,[scheduleId]);
+  const after=await context.request.post(base+'/api/report-schedules/run-due',{headers:{'X-CSRF-Token':csrf}});
+  assert.equal(after.status(),200);assert.deepEqual((await after.json()).data.generated,[]);
+  const folder=path.join(data,'reports','schedules',scheduleId),entries=fs.readdirSync(folder);assert.equal(entries.length,1);
+  const published=path.join(folder,entries[0]),htmlFile=path.join(published,'report.html'),jsonFile=path.join(published,'report.json');
+  const manifest=JSON.parse(fs.readFileSync(path.join(published,'manifest.json'),'utf8')),json=JSON.parse(fs.readFileSync(jsonFile,'utf8')),
+   sha=file=>createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  assert.equal(manifest.schema,2);assert.equal(sha(htmlFile),manifest.htmlHash);assert.equal(sha(jsonFile),manifest.jsonHash);
+  assert.match(fs.readFileSync(htmlFile,'utf8'),new RegExp(json.contentHash));
+  const offline=await browser.newContext({offline:true});
+  try{
+   const reportPage=await offline.newPage();await reportPage.goto(pathToFileURL(htmlFile).href);
+   await reportPage.getByRole('heading',{name:'本地报告隔离项目',exact:true}).waitFor();
+   assert.equal(await reportPage.locator('script,link,[src],[href]').count(),0);
+   await reportPage.pdf({path:path.join(data,'scheduled-local-report-print.pdf'),format:'A4',printBackground:true});
+  }finally{await offline.close();}
   const page=await context.newPage(),requests=[];
   page.on('request',r=>{if(/\/api\/(evidence-gaps|source-health\/dashboard|audit\/timeline)/.test(r.url()))requests.push(r.method());});
   await page.goto(base+'/?market=stocks&workspace=research-lab',{waitUntil:'domcontentloaded'});
@@ -143,6 +180,7 @@ async function main(){
    assert.equal((await guest.request.get(base+'/api/source-health/dashboard?windowDays=7')).status(),403);
    assert.equal((await guest.request.get(base+auditCsv)).status(),403);
    assert.equal((await guest.request.get(base+'/api/workspace/search?q=fixture')).status(),403);
+   assert.equal((await guest.request.get(base+'/api/report-schedules/'+scheduleId)).status(),403);
   }finally{await guest.close();}
   console.log(JSON.stringify({status:'passed',artifacts:data}));
  }finally{if(browser)await browser.close();child.kill('SIGTERM');fs.closeSync(serverLog);}

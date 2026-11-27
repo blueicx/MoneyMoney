@@ -9,7 +9,7 @@ import type { SQLiteStateStore } from '../storage/sqlite-state';
  * JSON into the local reports directory and never sends a notification.
  */
 
-type Store = Pick<SQLiteStateStore, 'get' | 'set' | 'transaction' | 'appendAudit' | 'health'>;
+type Store = Pick<SQLiteStateStore, 'get' | 'set' | 'transaction' | 'appendAudit' | 'health' | 'acquireLease' | 'refreshLease' | 'releaseLease'>;
 
 export type ReportCadence = 'daily' | 'weekly';
 
@@ -38,7 +38,11 @@ export interface ReportGeneration {
 }
 
 const INDEX_KEY = 'report-schedule:index:v1';
+const RUN_LEASE_KEY = 'report-schedule:publish:v1';
+const RUN_LEASE_MS = 120_000;
+const MAX_REPORT_BYTES = 16 * 1024 * 1024;
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const bytesHash = (value: Buffer|string) => createHash('sha256').update(value).digest('hex');
 const projectPattern = /^project_[a-f0-9-]{36}$/;
 const timePattern = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
@@ -47,7 +51,7 @@ function assertHealth(state: Store): void {
 }
 
 function shanghaiClock(now: number): { date: string; weekday: number; minutes: number } {
-  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false, weekday: 'short' }).formatToParts(new Date(now));
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', weekday: 'short' }).formatToParts(new Date(now));
   const get = (type: string) => parts.find(part => part.type === type)?.value ?? '';
   const weekdayMap: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
   return { date: `${get('year')}-${get('month')}-${get('day')}`, weekday: weekdayMap[get('weekday')] ?? 0, minutes: Number(get('hour')) * 60 + Number(get('minute')) };
@@ -202,78 +206,122 @@ export class ReportScheduleStore {
     return { id, due: isDue(record, now), window: windowKey(record, now), timezone: record.timezone, wouldWrite: isDue(record, now) };
   }
 
-  runDue(now = this.now()): { generated: string[]; skipped: string[]; failed: Array<{ id: string; reason: string }> } {
-    const generated: string[] = [];
-    const skipped: string[] = [];
-    const failed: Array<{ id: string; reason: string }> = [];
-    for (const pointer of this.list()) {
-      if (!isDue(pointer, now)) continue;
-      const window = windowKey(pointer, now);
-      if (pointer.lastFailureWindow === window && pointer.failureCount >= 3) {
-        skipped.push(pointer.id);
-        continue;
-      }
-      const folder = path.resolve(this.root, pointer.id);
-      const target = path.resolve(folder, `${window.replace(/[^0-9A-Za-z-]/g, '_')}`);
-      if (!target.startsWith(path.resolve(this.root) + path.sep)) {
-        failed.push({ id: pointer.id, reason: '报告路径越界' });
-        continue;
-      }
-      const manifestPath = target + '.manifest.json';
-      if (fs.existsSync(manifestPath)) {
-        this.state.transaction(() => {
-          const current = this.read(pointer.id);
-          const next = { ...current, lastRunWindow: window, lastGeneratedAt: new Date(now).toISOString(), failureCount: 0, lastFailureWindow: null };
-          const { contentHash: _ignored, ...payload } = next;
-          void _ignored;
-          this.write({ ...next, contentHash: digest(payload) });
-        });
-        skipped.push(pointer.id);
-        continue;
-      }
-      try {
-        const output = this.generate(pointer.projectId, pointer.linkIds);
-        if (typeof output.html !== 'string' || typeof output.json !== 'string' || !output.html || !output.json) throw Error('报告生成器返回空内容');
-        fs.mkdirSync(folder, { recursive: true });
-        const writeAtomic = (file: string, content: string) => {
-          const temp = file + '.' + randomUUID() + '.tmp';
-          fs.writeFileSync(temp, content, 'utf8');
-          fs.renameSync(temp, file);
-        };
-        writeAtomic(target + '.html', output.html);
-        writeAtomic(target + '.json', output.json);
-        const manifest = {
-          scheduleId: pointer.id,
-          projectId: pointer.projectId,
-          linkIds: pointer.linkIds,
-          window,
-          generatedAt: new Date(now).toISOString(),
-          htmlHash: createHash('sha256').update(output.html).digest('hex'),
-          jsonHash: createHash('sha256').update(output.json).digest('hex'),
-        };
-        writeAtomic(manifestPath, JSON.stringify(manifest, null, 2));
-        this.state.transaction(() => {
-          const current = this.read(pointer.id);
-          const next = { ...current, lastRunWindow: window, lastGeneratedAt: manifest.generatedAt, failureCount: 0, lastFailureWindow: null };
-          const { contentHash: _ignored, ...payload } = next;
-          void _ignored;
-          this.write({ ...next, contentHash: digest(payload) });
-          this.state.appendAudit({ id: randomUUID(), at: manifest.generatedAt, action: 'report-schedule-generated', detail: JSON.stringify({ id: pointer.id, window, htmlHash: manifest.htmlHash, jsonHash: manifest.jsonHash }) });
-        });
-        generated.push(pointer.id);
-      } catch (error) {
-        const reason = error instanceof Error ? error.message : '报告生成失败';
-        failed.push({ id: pointer.id, reason });
-        this.state.transaction(() => {
-          const current = this.read(pointer.id);
-          const next = { ...current, failureCount: current.lastFailureWindow === window ? current.failureCount + 1 : 1, lastFailureWindow: window };
-          const { contentHash: _ignored, ...payload } = next;
-          void _ignored;
-          this.write({ ...next, contentHash: digest(payload) });
-          this.state.appendAudit({ id: randomUUID(), at: new Date(now).toISOString(), action: 'report-schedule-failed', detail: JSON.stringify({ id: pointer.id, window, reason }) });
-        });
-      }
+  private outputDirectory(folder: string, id: string, create: boolean): boolean {
+    if (!fs.existsSync(folder)) {
+      if (!create) return false;
+      fs.mkdirSync(folder, { recursive: true });
     }
-    return { generated, skipped, failed };
+    if (!fs.lstatSync(folder).isDirectory() || fs.realpathSync(folder) !== path.join(fs.realpathSync(this.root), id)) {
+      throw Error('报告目录无法核验');
+    }
+    return true;
+  }
+
+  private readArtifact(file: string, limit: number): Buffer {
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.size < 1 || stat.size > limit) throw Error('报告文件无法核验');
+    const bytes = fs.readFileSync(file);
+    if (bytes.length !== stat.size) throw Error('核验期间报告文件已变化');
+    return bytes;
+  }
+
+  private verifyPublication(pointer: ReportSchedule, window: string, target: string, now: number) {
+    const directory = target + '.report', legacy = target + '.manifest.json';
+    const bundled = fs.existsSync(directory), flat = fs.existsSync(legacy);
+    if (!bundled && !flat) return null;
+    try {
+      if ((bundled && flat) || (bundled && !fs.lstatSync(directory).isDirectory())) throw Error('报告发布位置冲突');
+      const manifestPath = bundled ? path.join(directory, 'manifest.json') : legacy;
+      const raw = JSON.parse(this.readArtifact(manifestPath, 32 * 1024).toString('utf8'));
+      const runId = digest([pointer.id, window]), generatedAt = Date.parse(raw.generatedAt);
+      if (raw.scheduleId !== pointer.id || raw.projectId !== pointer.projectId || raw.window !== window ||
+          !Array.isArray(raw.linkIds) || JSON.stringify(raw.linkIds) !== JSON.stringify(pointer.linkIds) ||
+          !Number.isFinite(generatedAt) || generatedAt < Date.parse(pointer.createdAt) || generatedAt > now ||
+          (bundled && (raw.schema !== 2 || raw.runId !== runId || raw.scheduleVersion !== pointer.version))) throw Error('报告发布身份不一致');
+      const html = this.readArtifact(bundled ? path.join(directory, 'report.html') : target + '.html', MAX_REPORT_BYTES);
+      const json = this.readArtifact(bundled ? path.join(directory, 'report.json') : target + '.json', MAX_REPORT_BYTES);
+      if (bytesHash(html) !== raw.htmlHash || bytesHash(json) !== raw.jsonHash) throw Error('报告文件 Hash 不一致');
+      return { runId, generatedAt: new Date(generatedAt).toISOString(), htmlHash: raw.htmlHash as string, jsonHash: raw.jsonHash as string };
+    } catch {
+      throw Error('已存在报告的清单与文件无法核验，保留原文件');
+    }
+  }
+
+  runDue(now = this.now()): { generated: string[]; skipped: string[]; failed: Array<{ id: string; reason: string }> } {
+    const generated: string[] = [], skipped: string[] = [], failed: Array<{ id: string; reason: string }> = [];
+    const owner = randomUUID(), lease = () => this.state.refreshLease(RUN_LEASE_KEY, owner, this.now(), RUN_LEASE_MS);
+    if (!this.state.acquireLease(RUN_LEASE_KEY, owner, this.now(), RUN_LEASE_MS)) return { generated, skipped, failed };
+    try {
+      for (const pointer of this.list()) {
+        if (!isDue(pointer, now)) continue;
+        if (!lease()) break;
+        const window = windowKey(pointer, now);
+        if (pointer.lastFailureWindow === window && pointer.failureCount >= 3) { skipped.push(pointer.id); continue; }
+        const folder = path.resolve(this.root, pointer.id), target = path.resolve(folder, window.replace(':', '_'));
+        const currentPointer = () => {
+          const row = this.read(pointer.id);
+          return row.contentHash === pointer.contentHash && isDue(row, now) ? row : null;
+        };
+        try {
+          let manifest = this.outputDirectory(folder, pointer.id, false) ? this.verifyPublication(pointer, window, target, now) : null;
+          const recovered = !!manifest;
+          const output = recovered ? null : this.generate(pointer.projectId, [...pointer.linkIds]);
+          if (output && (typeof output.html !== 'string' || typeof output.json !== 'string' || !output.html || !output.json ||
+            Buffer.byteLength(output.html) > MAX_REPORT_BYTES || Buffer.byteLength(output.json) > MAX_REPORT_BYTES)) throw Error('报告生成器返回空内容或超过文件上限');
+          if (!manifest && !output) throw Error('报告生成器没有返回内容');
+          const committed = this.state.transaction(() => {
+            // Refresh also takes the SQLite write lock for the publish decision.
+            if (!lease()) return false;
+            const current = currentPointer();
+            if (!current) return false;
+            if (!manifest) {
+              if (!output) throw Error('报告生成结果缺失');
+              this.outputDirectory(folder, pointer.id, true);
+              const destination = target + '.report';
+              if (fs.existsSync(destination) || fs.existsSync(target + '.manifest.json') || fs.existsSync(target + '.html') || fs.existsSync(target + '.json')) {
+                throw Error('报告发布位置已有保存内容，保留原文件');
+              }
+              const prepared = { schema: 2, runId: digest([pointer.id, window]), scheduleId: pointer.id, scheduleVersion: pointer.version,
+                projectId: pointer.projectId, linkIds: pointer.linkIds, window, generatedAt: new Date(now).toISOString(), htmlHash: bytesHash(output.html), jsonHash: bytesHash(output.json) };
+              const stage = fs.mkdtempSync(path.join(folder, '.writing-'));
+              try {
+                fs.writeFileSync(path.join(stage, 'report.html'), output.html, { flag: 'wx' });
+                fs.writeFileSync(path.join(stage, 'report.json'), output.json, { flag: 'wx' });
+                fs.writeFileSync(path.join(stage, 'manifest.json'), JSON.stringify(prepared, null, 2), { flag: 'wx' });
+                fs.renameSync(stage, destination);
+              } finally {
+                if (fs.existsSync(stage) && path.dirname(fs.realpathSync(stage)) === fs.realpathSync(folder)) fs.rmSync(stage, { recursive: true });
+              }
+              manifest = prepared;
+            }
+            const next = { ...current, lastRunWindow: window, lastGeneratedAt: manifest.generatedAt, failureCount: 0, lastFailureWindow: null };
+            const { contentHash: _ignored, ...payload } = next;
+            void _ignored;
+            this.write({ ...next, contentHash: digest(payload) });
+            this.state.appendAudit({ id: 'report-run:' + manifest.runId, at: manifest.generatedAt,
+              action: recovered ? 'report-schedule-reconciled' : 'report-schedule-generated',
+              detail: JSON.stringify({ id: pointer.id, projectId: pointer.projectId, window, ...manifest }) });
+            return true;
+          });
+          if (!committed || recovered) skipped.push(pointer.id);
+          else generated.push(pointer.id);
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : '报告生成失败';
+          failed.push({ id: pointer.id, reason });
+          this.state.transaction(() => {
+            if (!lease()) return;
+            const current = currentPointer();
+            if (!current) return;
+            const next = { ...current, failureCount: current.lastFailureWindow === window ? current.failureCount + 1 : 1, lastFailureWindow: window };
+            const { contentHash: _ignored, ...payload } = next;
+            void _ignored;
+            this.write({ ...next, contentHash: digest(payload) });
+            this.state.appendAudit({ id: randomUUID(), at: new Date(now).toISOString(), action: 'report-schedule-failed',
+              detail: JSON.stringify({ id: pointer.id, projectId: pointer.projectId, window, reason }) });
+          });
+        }
+      }
+      return { generated, skipped, failed };
+    } finally { this.state.releaseLease(RUN_LEASE_KEY, owner); }
   }
 }
