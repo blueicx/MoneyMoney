@@ -4,6 +4,9 @@
  * an actor stay explicit about that instead of guessing a user.
  */
 
+import { createHash } from 'node:crypto';
+import { researchCsvCell } from './research-csv-cell';
+
 export const AUDIT_CATEGORIES = ['auth', 'research', 'recovery', 'ledger', 'account', 'report', 'other'] as const;
 export type AuditCategory = (typeof AUDIT_CATEGORIES)[number];
 
@@ -39,28 +42,33 @@ export interface AuditTimeline {
 }
 
 function classify(action: string): AuditCategory {
-  if (/^(guest_session|login|logout|session|auth)/i.test(action)) return 'auth';
-  if (/^research-project/i.test(action)) return 'research';
-  if (/(recovery|rollback|restore)/i.test(action)) return 'recovery';
-  if (/(import|ledger)/i.test(action)) return 'ledger';
+  if (/^(guest_session|login|logout|session|auth|research-collaboration-(?:login|logout|account-))/i.test(action)) return 'auth';
+  if (/^research-(?:project|collaboration)/i.test(action)) return 'research';
+  if (/(recovery|restore)/i.test(action)) return 'recovery';
+  if (/(import|ledger)|^simulation-(?:reservation|replay|rebalance)/i.test(action)) return 'ledger';
+  if (/rollback/i.test(action)) return 'recovery';
   if (/(paper|account)/i.test(action)) return 'account';
   if (/(report|export)/i.test(action)) return 'report';
   return 'other';
 }
 
-function parseDetail(detail: string): { projectId: string | null; market: string | null } {
+function actorIdentity(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() && value.trim().length <= 200 && !/[\x00-\x1f\x7f]/.test(value)
+    ? value.trim() : null;
+}
+
+function parseDetail(detail: string, action: string) {
   try {
     const parsed = JSON.parse(detail) as Record<string, unknown>;
     return {
       projectId: typeof parsed.projectId === 'string' ? parsed.projectId : null,
       market: typeof parsed.market === 'string' ? parsed.market : null,
+      actor: actorIdentity(parsed.actor) ?? (/^research-collaboration-(login|logout)$/.test(action) ? actorIdentity(parsed.accountId) : null),
     };
   } catch {
-    return { projectId: null, market: null };
+    return { projectId: null, market: null, actor: null };
   }
 }
-
-import { createHash } from 'node:crypto';
 
 export function buildAuditTimeline(input: {
   entries: readonly RawAuditEntry[];
@@ -68,6 +76,7 @@ export function buildAuditTimeline(input: {
   to?: string;
   category?: string;
   projectId?: string;
+  actor?: string;
   limit?: number;
   now?: number;
 }): AuditTimeline {
@@ -78,8 +87,11 @@ export function buildAuditTimeline(input: {
   const to = input.to === undefined ? null : Date.parse(input.to);
   if (from !== null && !Number.isFinite(from)) throw new Error('起始时间无效');
   if (to !== null && !Number.isFinite(to)) throw new Error('结束时间无效');
+  if (from !== null && to !== null && from > to) throw new Error('起始时间不能晚于结束时间');
   if (input.category !== undefined && !AUDIT_CATEGORIES.includes(input.category as AuditCategory)) throw new Error('审计分类无效');
   if (input.projectId !== undefined && (typeof input.projectId !== 'string' || input.projectId.length > 240)) throw new Error('审计项目筛选无效');
+  const actorFilter = actorIdentity(input.actor);
+  if (input.actor !== undefined && actorFilter === null) throw new Error('审计身份筛选无效');
   const now = input.now ?? Date.now();
   const events: AuditTimelineEvent[] = [];
   const seen = new Set<string>();
@@ -90,11 +102,13 @@ export function buildAuditTimeline(input: {
     if (typeof entry.action !== 'string' || !entry.action.trim() || entry.action.length > 120) throw new Error('审计动作无效');
     const category = entry.category ?? classify(entry.action);
     if (!AUDIT_CATEGORIES.includes(category)) throw new Error('审计分类无效');
-    const parsed = parseDetail(String(entry.detail ?? ''));
+    const parsed = parseDetail(String(entry.detail ?? ''), entry.action);
     const projectId = entry.projectId ?? parsed.projectId;
     const market = entry.market ?? parsed.market;
+    const actor = actorIdentity(entry.actor) ?? parsed.actor;
     if (input.category && category !== input.category) return;
     if (input.projectId && projectId !== input.projectId) return;
+    if (actorFilter !== null && actor !== actorFilter) return;
     if (from !== null && at < from) return;
     if (to !== null && at > to) return;
     const key = `${category}:${entry.id}`;
@@ -105,7 +119,7 @@ export function buildAuditTimeline(input: {
       at: new Date(at).toISOString(),
       category,
       action: entry.action,
-      actor: typeof entry.actor === 'string' && entry.actor.trim() ? entry.actor.trim() : null,
+      actor,
       projectId: projectId ?? null,
       market: market ?? null,
       detail: String(entry.detail ?? '').slice(0, 4000),
@@ -125,9 +139,5 @@ export function buildAuditTimeline(input: {
 
 export function renderAuditCsv(timeline: AuditTimeline): string {
   const header = ['id', 'at', 'category', 'action', 'actor', 'projectId', 'market', 'detail'];
-  const escape = (value: string | null | undefined) => {
-    const text = value == null ? '' : String(value);
-    return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
-  };
-  return [header.join(','), ...timeline.events.map(event => header.map(key => escape((event as unknown as Record<string, string | null>)[key])).join(','))].join('\n');
+  return [header.join(','), ...timeline.events.map(event => header.map(key => researchCsvCell((event as unknown as Record<string, string | null>)[key])).join(','))].join('\n');
 }

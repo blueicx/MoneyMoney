@@ -2,6 +2,7 @@
  'use strict';
  const markets={stocks:'股票',options:'期权',crypto:'虚拟币',prediction:'预测市场',all:'四市场'};
  const statuses={partial:'部分覆盖',unknown:'未知',unavailable:'不可用',stale:'已过期',uncomparable:'不可比较',live:'响应正常',degraded:'响应降级'};
+ const auditCategories={auth:'登录与授权',research:'研究',recovery:'恢复',ledger:'账本',account:'账户',report:'报告',other:'其他'};
  const shell=()=>document.getElementById('market-workspace-shell');
  const activeMarket=()=>{
   const dataset=shell()?.dataset;
@@ -72,21 +73,44 @@
    return rowSummary(`${markets[row.market]||row.market} · ${row.sourceName} · ${statuses[row.status]||row.status}`,body);
   }));
  }
+ function renderAudit(data){
+  if(!Array.isArray(data.events)||!Number.isInteger(data.total))throw Error('保存审计格式无效');
+  status.textContent=data.total?`符合条件 ${data.total} 条；已读取 ${data.events.length} 条${data.truncated?'（可缩小筛选范围）':''}。`:'当前范围未找到保存的审计记录。';
+  result.append(node('p','来自本地审计及期权恢复记录。时间以 UTC 显示；旧记录缺少身份时保留未知。筛选基于最近保存记录。'));
+  result.append(list(data.events,row=>{
+   const body=node('div');
+   body.append(node('p',`操作身份 ${row.actor||'未知'} · 项目 ${row.projectId||'未记录'} · 市场 ${markets[row.market]||'未知'}`),
+    node('p',row.detail||'未记录详情'),node('code',row.id));
+   return rowSummary(`${row.at} · ${auditCategories[row.category]||'其他'} · ${row.action}`,body);
+  }));
+ }
  async function read(event){
   event.preventDefault();const initial=activeMarket();if(!initial)return;clear();
   const form=new FormData(controls),view=form.get('kind'),market=form.get('scope')==='all'?'all':initial,
-   query=new URLSearchParams(market==='all'?{}:{market});
-  const health=view==='health',path=health?'/api/source-health/dashboard':'/api/evidence-gaps';
+   audit=view==='audit',health=view==='health',query=new URLSearchParams(audit||market==='all'?{}:{market});
+  const path=audit?'/api/audit/timeline':health?'/api/source-health/dashboard':'/api/evidence-gaps';
+  if(audit){
+   const from=form.get('from'),to=form.get('to');
+   if(from&&to&&from>to){status.textContent='起始日期不能晚于结束日期。';return;}
+   for(const key of ['category','projectId','actor']){
+    const value=String(form.get(key)||'').trim();if(value)query.set(key,value);
+   }
+   if(from)query.set('from',from+'T00:00:00.000Z');if(to)query.set('to',to+'T23:59:59.999Z');
+  }
   if(health)query.set('windowDays',String(form.get('days')));
   const current=new AbortController();controller=current;status.textContent='正在读取本地保存记录…';
   let timedOut=false;const timeout=setTimeout(()=>{timedOut=true;current.abort();},12000);
   try{
    const response=await fetch(path+'?'+query,{signal:current.signal,credentials:'same-origin',cache:'no-store'}),data=await response.json();
    if(controller!==current||activeMarket()!==initial)return;
-   if(!response.ok||data.success!==true)throw Error(data.reason||'保存记录暂不可用');
-   if(data.market!==market)throw Error('返回范围与当前筛选不一致');
+   if(!response.ok||data.success!==true)throw Error(data.reason||data.error||'保存记录暂不可用');
+   if(!audit&&data.market!==market)throw Error('返回范围与当前筛选不一致');
    if(health)renderHealth(data);
-   else{renderGaps(data);query.set('format','csv');csv.href=path+'?'+query;csv.hidden=false;}
+   else{
+    if(audit)renderAudit(data);else renderGaps(data);
+    query.set('format','csv');csv.href=path+'?'+query;csv.hidden=false;
+    csv.textContent=audit?'导出同范围审计 CSV（重新读取）':'导出同范围缺口 CSV（重新读取）';
+   }
   }catch(error){
    if(controller===current&&(timedOut||error.name!=='AbortError'))status.textContent=timedOut?'读取超时，可重试。':error.message;
   }finally{clearTimeout(timeout);if(controller===current)controller=undefined;}
@@ -94,10 +118,18 @@
  function install(){
   const host=document.getElementById('mm-research-lab');if(!host||panel)return;
   panel=node('details');panel.dataset.researchDiagnostics='';panel.className='mm-data-assets';
-  panel.innerHTML='<summary>证据缺口与来源健康</summary><p>读取已保存记录。切换筛选后手动读取；不会抓取行情。</p><form><label>视图<select name="kind"><option value="gaps">证据缺口</option><option value="health">来源健康</option></select></label><label>市场<select name="scope"><option value="current">当前市场</option><option value="all">四市场</option></select></label><label data-diagnostic-days hidden>观察窗口<select name="days"><option value="1">1 天</option><option value="7" selected>7 天</option><option value="14">14 天</option><option value="30">30 天</option></select></label><button type="submit">读取保存记录</button></form><p data-diagnostic-status role="status"></p><div data-diagnostic-result></div><a data-diagnostic-csv hidden>导出同范围缺口 CSV（重新读取）</a>';
+  panel.innerHTML='<summary>证据缺口、来源健康与审计</summary><p>读取已保存记录。切换筛选后手动读取；不会抓取行情。</p><form><label>视图<select name="kind"><option value="gaps">证据缺口</option><option value="health">来源健康</option><option value="audit">统一审计时间线</option></select></label><label data-diagnostic-scope>市场<select name="scope"><option value="current">当前市场</option><option value="all">四市场</option></select></label><label data-diagnostic-days hidden>观察窗口<select name="days"><option value="1">1 天</option><option value="7" selected>7 天</option><option value="14">14 天</option><option value="30">30 天</option></select></label><label data-diagnostic-audit hidden>类型<select name="category"><option value="">全部</option></select></label><label data-diagnostic-audit hidden>项目 ID<input name="projectId" type="text" maxlength="240"></label><label data-diagnostic-audit hidden>操作身份<input name="actor" type="text" maxlength="200"></label><label data-diagnostic-audit hidden>开始日期（UTC）<input name="from" type="date"></label><label data-diagnostic-audit hidden>结束日期（UTC）<input name="to" type="date"></label><button type="submit">读取保存记录</button></form><p data-diagnostic-status role="status"></p><div data-diagnostic-result></div><a data-diagnostic-csv hidden></a>';
   host.append(panel);controls=panel.querySelector('form');result=panel.querySelector('[data-diagnostic-result]');
   status=panel.querySelector('[data-diagnostic-status]');csv=panel.querySelector('[data-diagnostic-csv]');
-  controls.onsubmit=read;controls.onchange=()=>{clear();panel.querySelector('[data-diagnostic-days]').hidden=controls.elements.kind.value!=='health';};
+  for(const [id,label] of Object.entries(auditCategories)){const option=node('option',label);option.value=id;controls.elements.category.append(option);}
+  controls.onsubmit=read;
+  controls.onchange=()=>{
+   clear();const view=controls.elements.kind.value;
+   panel.querySelector('[data-diagnostic-days]').hidden=view!=='health';
+   panel.querySelector('[data-diagnostic-scope]').hidden=view==='audit';
+   for(const label of panel.querySelectorAll('[data-diagnostic-audit]'))label.hidden=view!=='audit';
+  };
+  controls.oninput=event=>{if(event.target.matches('input'))clear();};
   panel.ontoggle=()=>{if(!panel.open)clear();};sync();
  }
  function init(){

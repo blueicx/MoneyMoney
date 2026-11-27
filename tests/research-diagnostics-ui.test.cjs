@@ -41,3 +41,30 @@ test('health separates empty responses from data and discards a previous-market 
   assert.match(panel.textContent,/空响应 1/);
  }finally{dom.window.close();}
 });
+
+test('audit is read on demand and exports the same UTC range, actor, project and category',async()=>{
+ const calls=[],{dom,w,panel,form}=mount(async url=>{
+  calls.push(url);return response({total:1,events:[{id:'a1',at:'2026-10-27T05:00:00.000Z',category:'research',action:'project-saved',actor:null,market:null,detail:'<audit-note>saved detail</audit-note>'}]});
+ });
+ try{
+  panel.open=true;form.elements.kind.value='audit';form.onchange();
+  assert.equal(calls.length,0);
+  assert.equal(form.elements.scope.parentElement.hidden,true);
+  for(const [key,value] of Object.entries({category:'research',actor:'admin-1',projectId:'p1',from:'2026-10-27',to:'2026-10-27'}))form.elements[key].value=value;
+  await form.onsubmit(new w.Event('submit'));
+  const url=new URL(calls[0],w.location.href);
+  assert.equal(url.pathname,'/api/audit/timeline');
+  assert.deepEqual(Object.fromEntries(url.searchParams),{category:'research',projectId:'p1',actor:'admin-1',from:'2026-10-27T00:00:00.000Z',to:'2026-10-27T23:59:59.999Z'});
+  const csv=new URL(panel.querySelector('[data-diagnostic-csv]').href);
+  assert.equal(csv.searchParams.get('format'),'csv');csv.searchParams.delete('format');
+  assert.equal(csv.href,url.href);
+  assert.match(panel.textContent,/操作身份 未知/);
+  assert.match(panel.textContent,/<audit-note>saved detail<\/audit-note>/);
+  assert.equal(panel.querySelector('audit-note'),null);
+  form.elements.from.value='2026-10-28';form.onchange();
+  assert.equal(panel.querySelector('[data-diagnostic-csv]').hidden,true);
+  await form.onsubmit(new w.Event('submit'));
+  assert.equal(calls.length,1);
+  assert.match(panel.querySelector('[role=status]').textContent,/起始日期/);
+ }finally{dom.window.close();}
+});

@@ -99,6 +99,7 @@ export function createInsightRouter(deps: InsightDependencies) {
         to: req.query.to === undefined ? undefined : String(req.query.to),
         category: req.query.category === undefined ? undefined : String(req.query.category),
         projectId: req.query.projectId === undefined ? undefined : String(req.query.projectId),
+        actor: req.query.actor === undefined ? undefined : typeof req.query.actor === 'string' ? req.query.actor : '',
         limit: req.query.limit === undefined ? undefined : Number(req.query.limit),
         now: clock(),
       });

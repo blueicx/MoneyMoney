@@ -6,6 +6,7 @@ require('../tests/helpers/offline-drill-guard.cjs');
 const username='research-diagnostics-fixture',password='isolated-diagnostics-fixture-95!';
 async function seed(){
  const {dataLakeCatalog}=require('../dist/storage/data-lake'),{researchRepository}=require('../dist/features/research-repository');
+ const {stateStore}=require('../dist/storage/sqlite-state');
  const now=Date.now(),iso=ms=>new Date(ms).toISOString(),checkedAt=iso(now-60000);
  const samples=[
   ...Array.from({length:3},(_,i)=>({market:'stocks',sourceId:'shared-fixture',sourceName:'股票保存响应',checkedAt:iso(now-(i+1)*60000),outcome:'empty',latencyMs:40,capabilities:[],detail:'隔离空响应'})),
@@ -24,7 +25,10 @@ async function seed(){
  const optionPath=fs.realpathSync(dataLakeCatalog.optionSnapshotRecord(option.id).path),optionRel=path.relative(fs.realpathSync(data),optionPath);
  assert.ok(optionRel&&!optionRel.startsWith('..')&&!path.isAbsolute(optionRel),'options fixture must belong to isolated data');
  fs.renameSync(optionPath,optionPath+'.isolated-unavailable');
+ stateStore.appendAudit({id:'isolated-audit-entry',at:'2026-01-03T08:00:00.000Z',action:'research-collaboration-grant',
+  detail:JSON.stringify({actor:'isolated-editor',projectId:'isolated-project-one',market:'stocks'})});
  dataLakeCatalog.close();
+ stateStore.close();
 }
 async function main(){
  await seed();
@@ -52,7 +56,7 @@ async function main(){
   const context=await browser.newContext({viewport:{width:390,height:844},hasTouch:true,serviceWorkers:'block'});
   assert.equal((await context.request.post(base+'/api/auth/login',{data:{username,password}})).status(),200);
   const page=await context.newPage(),requests=[];
-  page.on('request',r=>{if(r.url().includes('/api/evidence-gaps')||r.url().includes('/api/source-health/dashboard'))requests.push(r.method());});
+  page.on('request',r=>{if(/\/api\/(evidence-gaps|source-health\/dashboard|audit\/timeline)/.test(r.url()))requests.push(r.method());});
   await page.goto(base+'/?market=stocks&workspace=research-lab',{waitUntil:'domcontentloaded'});
   const panel=page.locator('[data-research-diagnostics]');await panel.locator(':scope > summary').click();
   assert.equal(requests.length,0,'opening diagnostics does not load anything automatically');
@@ -82,10 +86,30 @@ async function main(){
   }
   await page.setViewportSize({width:390,height:844});await detail.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
   await page.screenshot({path:path.join(data,'source-health-money-390.png')});
+  await panel.locator('[name=kind]').selectOption('audit');
+  await panel.locator('[name=category]').selectOption('research');
+  for(const [name,value] of Object.entries({actor:'isolated-editor',projectId:'isolated-project-one',from:'2026-01-03',to:'2026-01-03'}))
+   await panel.locator(`[name=${name}]`).fill(value);
+  await load.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));await load.tap();
+  const audit=panel.locator('details > summary').filter({hasText:'research-collaboration-grant'});
+  await audit.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));await audit.tap();
+  await panel.getByText(/操作身份 isolated-editor · 项目 isolated-project-one/).waitFor();
+  const auditCsv=await csv.getAttribute('href');
+  assert.match(auditCsv,/actor=isolated-editor/);
+  assert.match(await context.request.get(base+auditCsv).then(r=>r.text()),/isolated-audit-entry/);
+  for(const theme of ['light','dark','money'])for(const width of [375,390,1003,1440]){
+   await page.setViewportSize({width,height:844});
+   await page.evaluate(t=>t==='light'?document.documentElement.removeAttribute('data-theme'):document.documentElement.setAttribute('data-theme',t),theme);
+   assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1),theme+' '+width+' audit fits');
+  }
+  await page.setViewportSize({width:390,height:844});await audit.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
+  await page.screenshot({path:path.join(data,'audit-money-390.png')});
+  assert.deepEqual(requests,['GET','GET','GET','GET']);
   const guest=await browser.newContext();try{
    assert.equal((await guest.request.post(base+'/api/auth/guest')).status(),200);
    assert.equal((await guest.request.get(base+href)).status(),403);
    assert.equal((await guest.request.get(base+'/api/source-health/dashboard?windowDays=7')).status(),403);
+   assert.equal((await guest.request.get(base+auditCsv)).status(),403);
   }finally{await guest.close();}
   console.log(JSON.stringify({status:'passed',artifacts:data}));
  }finally{if(browser)await browser.close();child.kill('SIGTERM');fs.closeSync(serverLog);}

@@ -40,3 +40,24 @@ test('audit csv escapes detail text', () => {
   assert.match(csv, /research-project-created/);
   assert.equal(csv.split('\n').length, 5);
 });
+
+test('actor filters use only explicit saved identities; legacy free text stays unknown', () => {
+  const actorEntries = [
+    { id:'a', at:'2026-10-27T13:00:00Z', action:'research-collaboration-grant', detail:JSON.stringify({actor:'editor-1',projectId:'p1'}) },
+    { id:'b', at:'2026-10-27T13:00:00Z', action:'simulation-replay-confirm', detail:JSON.stringify({actor:'admin'}) },
+    { id:'c', at:'2026-10-27T13:00:00Z', action:'login_failed', detail:'user=editor-1; ip=unknown' },
+    { id:'d', at:'2026-10-27T13:00:00Z', action:'research-collaboration-login', detail:JSON.stringify({accountId:'editor-1'}) },
+  ];
+  assert.deepEqual(buildAuditTimeline({entries:actorEntries,now,actor:'editor-1'}).events.map(x=>x.id),['d','a']);
+  assert.deepEqual(buildAuditTimeline({entries:actorEntries,now,category:'auth'}).events.map(x=>x.actor),['editor-1',null]);
+  assert.equal(buildAuditTimeline({entries:actorEntries,now,category:'ledger'}).events[0].action,'simulation-replay-confirm');
+  assert.throws(()=>buildAuditTimeline({entries:actorEntries,now,actor:' '}),/身份筛选/);
+  assert.throws(()=>buildAuditTimeline({entries:actorEntries,now,from:'2026-10-27T14:00:00Z',to:'2026-10-27T12:00:00Z'}),/起始/);
+});
+
+test('spreadsheet export treats saved free text as inert', () => {
+  const input = { id:'csv', at:'2026-10-27T13:00:00Z', action:'research-project-created', detail:'  =1+1', actor:'@example' };
+  const timeline = buildAuditTimeline({entries:[input],now});
+  assert.equal(timeline.events[0].detail,input.detail);
+  assert.match(renderAuditCsv(timeline),/'@example.*'  =1\+1/);
+});

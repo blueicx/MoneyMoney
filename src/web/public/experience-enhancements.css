@@ -477,12 +477,12 @@ html[data-mm-density="wide"] .workspace-main { padding-inline: clamp(18px,2vw,38
   display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,135px),1fr)); align-items: end; gap: 8px;
 }
 [data-research-diagnostics] form > label { display: grid; gap: 4px; min-width: 0; }
-[data-research-diagnostics] :is([data-diagnostic-days],[data-diagnostic-csv])[hidden] { display: none; }
-[data-research-diagnostics] :is(button, select) { width: 100%; max-width: 100%; min-width: 0; }
+[data-research-diagnostics] :is([data-diagnostic-days],[data-diagnostic-csv],[data-diagnostic-scope],[data-diagnostic-audit])[hidden] { display: none; }
+[data-research-diagnostics] :is(button, select, input) { width: 100%; max-width: 100%; min-width: 0; }
 [data-research-diagnostics] [data-diagnostic-result] { margin-block: 8px; }
 [data-research-diagnostics] [data-diagnostic-csv] { display: inline-block; padding-block: 8px; }
 @media (max-width: 600px) {
   [data-simulation-mark-attribution] :is(button, select, input) { min-height: 44px; }
   [data-project-template-wizard] :is(button, select, [data-project-template-ack-label]), [data-project-template-pinned] button { min-height: 44px; }
-  [data-research-diagnostics] :is(button, select) { min-height: 44px; }
+  [data-research-diagnostics] :is(button, select, input) { min-height: 44px; }
 }
