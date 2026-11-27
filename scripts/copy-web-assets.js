@@ -190,6 +190,7 @@ modules.research.push(
   fs.readFileSync(path.join(source, 'methodology-workspace.js'), 'utf8'),
   fs.readFileSync(path.join(source, 'research-diagnostics-workspace.js'), 'utf8'),
   fs.readFileSync(path.join(source, 'workspace-search-research.js'), 'utf8'),
+  fs.readFileSync(path.join(source, 'local-report-plans-workspace.js'), 'utf8'),
   fs.readFileSync(path.join(source, 'ai-evaluation-workspace.js'), 'utf8'),
   fs.readFileSync(path.join(source, 'ai-forecast-workspace.js'), 'utf8'),
   fs.readFileSync(path.join(source, 'blind-session-workspace.js'), 'utf8'),

@@ -14,7 +14,7 @@ async function withServer(app, run) {
 function appWith(routerFactory, mount) {
   const app = express();
   app.use(express.json());
-  app.use((req, _res, next) => { req.user = { role: req.headers['x-test-role'] || 'guest' }; next(); });
+  app.use((req, _res, next) => { req.user = { role: req.headers['x-test-role'] || 'guest', user:'fixture-admin' }; next(); });
   app.use(mount, routerFactory({
     adminOnly: (req, res) => {
       if (req.user?.role === 'admin') return true;
@@ -44,28 +44,40 @@ test('template routes list catalog and require admin plus csrf for checklist', a
   });
 });
 
-test('report schedule routes delegate to the store with auth checks', async () => {
+test('report schedule routes require preview, administrator, CSRF, version and idempotency', async () => {
   const calls = [];
   const fakeStore = {
     list: () => [{ id: 'report_schedule_00000000-0000-0000-0000-000000000001' }],
     get: id => ({ id }),
-    create: input => { calls.push(['create', input]); return { id: 'created', ...input }; },
-    update: (id, version, patch) => ({ id, version: version + 1, ...patch }),
-    remove: (id, version) => ({ id, deleted: true, version: version + 1 }),
     preview: id => ({ id, due: true, window: '2026-10-28:daily', timezone: 'Asia/Shanghai', wouldWrite: true }),
     runDue: () => ({ generated: [], skipped: [], failed: [] }),
   };
-  const app = appWith(deps => createReportScheduleRouter(fakeStore, deps), '/api/report-schedules');
+  const management={
+    preview:(market, command, actor)=>{ calls.push(['preview',market,command,actor]); return {expectedVersion:0,token:'signed',expiresAt:123}; },
+    confirm:(market, command, confirmation, actor)=>{calls.push(['confirm',market,command,confirmation,actor]);return {id:'created',version:1}; },
+  };
+  const app = appWith(deps => createReportScheduleRouter(fakeStore, {...deps,management}), '/api/report-schedules');
   await withServer(app, async base => {
     assert.equal((await fetch(base + '/api/report-schedules')).status, 403);
     const headers = { 'x-test-role': 'admin', 'content-type': 'application/json' };
     assert.equal((await fetch(base + '/api/report-schedules', { method: 'POST', headers, body: JSON.stringify({ projectId: 'project_00000000-0000-0000-0000-000000000001' }) })).status, 403);
-    const created = await fetch(base + '/api/report-schedules', { method: 'POST', headers: { ...headers, 'x-test-csrf': 'valid' }, body: JSON.stringify({ projectId: 'project_00000000-0000-0000-0000-000000000001', linkIds: ['a', 'b'], cadence: 'daily', timeOfDay: '09:00', requestId: 'request-id-0000001' }) });
+    const secure={...headers,'x-test-csrf':'valid'},route=base+'/api/report-schedules';
+    const command={kind:'create',projectId:'project_00000000-0000-0000-0000-000000000001',linkIds:['a','b'],cadence:'daily',timeOfDay:'09:00'};
+    const payload={market:'stocks',command};
+    const post=(suffix,body,extra={})=>fetch(route+suffix,{method:'POST',headers:{...secure,...extra},body:JSON.stringify(body)});
+    assert.equal((await post('',command)).status,428);
+    assert.equal(calls.length,0);
+    const preview=await post('/preview',payload);
+    assert.equal(preview.status,200);assert.equal((await preview.json()).data.token,'signed');
+    const confirmation={...payload,expiresAt:123,token:'signed',acknowledge:true};
+    assert.equal((await post('/confirm',confirmation)).status,400);
+    const created = await post('/confirm',confirmation,{'If-Match':'"0"','Idempotency-Key':'request-id-0000001'});
     assert.equal(created.status, 201);
-    assert.equal(calls.length, 1);
-    assert.equal((await fetch(base + '/api/report-schedules/run-due', { method: 'POST', headers: { ...headers, 'x-test-csrf': 'valid' }, body: '{}' })).status, 200);
-    assert.equal((await fetch(base + '/api/report-schedules/x', { method: 'PATCH', headers: { ...headers, 'x-test-csrf': 'valid' }, body: JSON.stringify({ expectedVersion: 1, enabled: false }) })).status, 200);
-    assert.equal((await fetch(base + '/api/report-schedules/x', { method: 'DELETE', headers: { ...headers, 'x-test-csrf': 'valid' }, body: JSON.stringify({ expectedVersion: 1 }) })).status, 200);
+    assert.deepEqual(calls,[['preview','stocks',command,'fixture-admin'],
+      ['confirm','stocks',command,{expectedVersion:0,requestId:'request-id-0000001',expiresAt:123,token:'signed',acknowledge:true},'fixture-admin']]);
+    assert.equal((await post('/run-due',{})).status,200);
+    for(const method of ['PATCH','DELETE'])assert.equal((await fetch(route+'/x',{method,headers:secure,body:'{}'})).status,428);
+    assert.equal((await fetch(route,{headers})).status,200);
   });
 });
 

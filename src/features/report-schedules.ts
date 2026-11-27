@@ -9,7 +9,7 @@ import type { SQLiteStateStore } from '../storage/sqlite-state';
  * JSON into the local reports directory and never sends a notification.
  */
 
-type Store = Pick<SQLiteStateStore, 'get' | 'set' | 'transaction' | 'appendAudit' | 'health' | 'acquireLease' | 'refreshLease' | 'releaseLease'>;
+type Store = Pick<SQLiteStateStore, 'get' | 'set' | 'transaction' | 'appendAudit' | 'getAudit' | 'health' | 'acquireLease' | 'refreshLease' | 'releaseLease'>;
 
 export type ReportCadence = 'daily' | 'weekly';
 
@@ -41,6 +41,8 @@ const INDEX_KEY = 'report-schedule:index:v1';
 const RUN_LEASE_KEY = 'report-schedule:publish:v1';
 const RUN_LEASE_MS = 120_000;
 const MAX_REPORT_BYTES = 16 * 1024 * 1024;
+const windowFormat=/^\d{4}-\d{2}-\d{2}:(daily|weekly)$/;
+const digestFormat=/^[a-f0-9]{64}$/;
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const bytesHash = (value: Buffer|string) => createHash('sha256').update(value).digest('hex');
 const projectPattern = /^project_[a-f0-9-]{36}$/;
@@ -225,7 +227,7 @@ export class ReportScheduleStore {
     return bytes;
   }
 
-  private verifyPublication(pointer: ReportSchedule, window: string, target: string, now: number) {
+  private verifyPublication(pointer: ReportSchedule, window: string, target: string, now: number, historical=false) {
     const directory = target + '.report', legacy = target + '.manifest.json';
     const bundled = fs.existsSync(directory), flat = fs.existsSync(legacy);
     if (!bundled && !flat) return null;
@@ -235,16 +237,51 @@ export class ReportScheduleStore {
       const raw = JSON.parse(this.readArtifact(manifestPath, 32 * 1024).toString('utf8'));
       const runId = digest([pointer.id, window]), generatedAt = Date.parse(raw.generatedAt);
       if (raw.scheduleId !== pointer.id || raw.projectId !== pointer.projectId || raw.window !== window ||
-          !Array.isArray(raw.linkIds) || JSON.stringify(raw.linkIds) !== JSON.stringify(pointer.linkIds) ||
+          !Array.isArray(raw.linkIds) || raw.linkIds.length<2 || raw.linkIds.length>6 ||
+          (!historical&&JSON.stringify(raw.linkIds) !== JSON.stringify(pointer.linkIds)) ||
           !Number.isFinite(generatedAt) || generatedAt < Date.parse(pointer.createdAt) || generatedAt > now ||
-          (bundled && (raw.schema !== 2 || raw.runId !== runId || raw.scheduleVersion !== pointer.version))) throw Error('报告发布身份不一致');
+          (bundled && (raw.schema !== 2 || raw.runId !== runId ||
+            (historical?(!Number.isSafeInteger(raw.scheduleVersion)||raw.scheduleVersion<1||raw.scheduleVersion>pointer.version):raw.scheduleVersion !== pointer.version)))) throw Error('报告发布身份不一致');
       const html = this.readArtifact(bundled ? path.join(directory, 'report.html') : target + '.html', MAX_REPORT_BYTES);
       const json = this.readArtifact(bundled ? path.join(directory, 'report.json') : target + '.json', MAX_REPORT_BYTES);
       if (bytesHash(html) !== raw.htmlHash || bytesHash(json) !== raw.jsonHash) throw Error('报告文件 Hash 不一致');
-      return { runId, generatedAt: new Date(generatedAt).toISOString(), htmlHash: raw.htmlHash as string, jsonHash: raw.jsonHash as string };
+      return { proof:{ runId, generatedAt: new Date(generatedAt).toISOString(), htmlHash: raw.htmlHash as string, jsonHash: raw.jsonHash as string },html,json };
     } catch {
       throw Error('已存在报告的清单与文件无法核验，保留原文件');
     }
+  }
+
+  private archivedProof(pointer:ReportSchedule,window:string){
+    if(!windowFormat.test(window))throw Error('报告时段无效');
+    const yearDay=window.slice(0,10),epoch=Date.parse(yearDay+'T00:00:00Z');
+    if(!Number.isFinite(epoch)||new Date(epoch).toISOString().slice(0,10)!==yearDay)throw Error('报告时段无效');
+    const runId=digest([pointer.id,window]),row=this.state.getAudit('report-run:'+runId);
+    if(!row||!['report-schedule-reconciled','report-schedule-generated'].includes(row.action))return null;
+    try{
+      const value=JSON.parse(row.detail);
+      if(value.id!==pointer.id||value.projectId!==pointer.projectId||value.window!==window||value.runId!==runId||
+        typeof value.generatedAt!=='string'||value.generatedAt!==row.at||!Number.isFinite(Date.parse(value.generatedAt))||
+        typeof value.htmlHash!=='string'||typeof value.jsonHash!=='string'||!digestFormat.test(value.htmlHash)||!digestFormat.test(value.jsonHash))throw Error('审计证据不一致');
+      return {window,runId,generatedAt:value.generatedAt as string,htmlHash:value.htmlHash as string,jsonHash:value.jsonHash as string};
+    }catch{throw Error('报告审计证据无法核验');}
+  }
+
+  latestArchivedProof(id:string){
+    const pointer=this.read(id);
+    if(!pointer.lastRunWindow)return null;
+    const proof=this.archivedProof(pointer,pointer.lastRunWindow);
+    return proof&&proof.generatedAt===pointer.lastGeneratedAt?proof:null;
+  }
+
+  archivedReport(id:string,window:string,runId:string,format:'html'|'json'){
+    const pointer=this.read(id),audit=this.archivedProof(pointer,window);
+    if(!audit||audit.runId!==runId)throw Error('报告或原始审计证据不存在');
+    const folder=path.resolve(this.root,pointer.id),target=path.resolve(folder,window.replace(':','_'));
+    const verified=this.outputDirectory(folder,pointer.id,false)?this.verifyPublication(pointer,window,target,this.now(),true):null;
+    if(!verified||verified.proof.generatedAt!==audit.generatedAt||verified.proof.htmlHash!==audit.htmlHash||verified.proof.jsonHash!==audit.jsonHash){
+      throw Error('已保存报告与原始审计不一致，保留原件');
+    }
+    return {window,runId,bytes:verified[format],hash:format==='html'?audit.htmlHash:audit.jsonHash};
   }
 
   runDue(now = this.now()): { generated: string[]; skipped: string[]; failed: Array<{ id: string; reason: string }> } {
@@ -263,7 +300,7 @@ export class ReportScheduleStore {
           return row.contentHash === pointer.contentHash && isDue(row, now) ? row : null;
         };
         try {
-          let manifest = this.outputDirectory(folder, pointer.id, false) ? this.verifyPublication(pointer, window, target, now) : null;
+          let manifest = this.outputDirectory(folder, pointer.id, false) ? this.verifyPublication(pointer, window, target, now)?.proof??null : null;
           const recovered = !!manifest;
           const output = recovered ? null : this.generate(pointer.projectId, [...pointer.linkIds]);
           if (output && (typeof output.html !== 'string' || typeof output.json !== 'string' || !output.html || !output.json ||

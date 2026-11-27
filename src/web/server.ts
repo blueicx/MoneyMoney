@@ -317,6 +317,7 @@ import { buildSavedCorrelation } from '../features/saved-correlation';
 import { previewSavedPositionSizing } from '../features/saved-position-sizing';
 import { createResearchTemplateRouter } from './research-template-routes';
 import { ReportScheduleStore } from '../features/report-schedules';
+import { ReportScheduleManagement } from '../features/report-schedule-management';
 import {renderProjectReport} from '../features/project-retrospective-report';
 import { createReportScheduleRouter } from './report-schedule-routes';
 import { OptionRecoveryJournal } from '../features/option-recovery-journal';
@@ -979,7 +980,12 @@ const reportScheduleStore=new ReportScheduleStore(stateStore,path.join(DATA_ROOT
   const report=researchProjects.report(projectId,linkIds);
   return {html:renderProjectReport(report),json:JSON.stringify(report,null,2)};
 });
-app.use('/api/report-schedules',createReportScheduleRouter(reportScheduleStore,{adminOnly,csrfValid:verifyCsrfRequest}));
+const reportScheduleManagement=new ReportScheduleManagement(stateStore,reportScheduleStore,id=>{
+  const project=researchProjects.read(id);
+  return {market:project.market,title:project.title,version:project.version,
+    references:project.links.map(({linkId,kind,id,market,hash})=>({linkId,kind,id,market,hash}))};
+});
+app.use('/api/report-schedules',createReportScheduleRouter(reportScheduleStore,{adminOnly,csrfValid:verifyCsrfRequest,management:reportScheduleManagement}));
 const reportScheduleTimer=setInterval(()=>{try{reportScheduleStore.runDue();}catch{}},60_000);
 reportScheduleTimer.unref();
 app.use('/api/operations/history',createOperationHistoryRouter({actionHistory:()=>actionCenterStore.history('admin',{limit:500}),metadata:()=>watchlistMetadataStore.read(),undoAction:(id,version)=>actionCenterStore.undo('admin',id,version),undoMetadata:(id,revision)=>watchlistMetadataStore.undo(id,revision)}));

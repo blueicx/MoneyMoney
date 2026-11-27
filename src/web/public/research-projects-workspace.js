@@ -148,6 +148,7 @@
   window.MoneyResearchAssistance?.installRetrospective(host,()=>project,request,run);
   host.querySelectorAll('form').forEach(f=>f.onsubmit=e=>e.preventDefault());
   host.querySelectorAll('[data-project-export]').forEach(b=>b.onclick=()=>run(async()=>{if(!project||!active())return;controller?.abort();controller=new AbortController();const signal=controller.signal,key=context,format=b.dataset.projectExport;const response=await fetch(`/api/research/projects/${encodeURIComponent(project.id)}/export?`+new URLSearchParams({market:scope().market,format}),{signal,credentials:'same-origin',cache:'no-store'});const report=await response.text();if(signal.aborted||key!==context||!active())return;if(!response.ok)throw Error('导出失败，请刷新项目后重试');host.querySelector('[data-project-report]').textContent=report;const url=URL.createObjectURL(new Blob([report],{type:format==='json'?'application/json':'text/markdown'})),a=document.createElement('a');a.href=url;a.download=`${project.id}.${format==='json'?'json':'md'}`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}));
+  window.MoneyLocalReportPlans?.install(host,()=>project,active);
  }
  function install(){
   const lab=document.getElementById('mm-research-lab');if(!lab||root)return;root=document.createElement('details');root.className='mm-data-assets mm-research-projects';root.dataset.researchProjects='';

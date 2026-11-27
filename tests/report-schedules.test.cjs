@@ -206,3 +206,25 @@ test('a matching manifest cannot credit changed report bytes after interruption'
   assert.equal(fs.readFileSync(base+'.html','utf8'),damaged);
  }finally{f.close();}
 });
+
+test('archived bytes keep their original report identity after schedule edits and removal',()=>{
+ const f=fixture();
+ try{
+  const row=f.store.create({projectId,linkIds,cadence:'daily',timeOfDay:'09:00',requestId:'archive-read-report-0001'});
+  f.store.runDue();
+  const proof=f.store.latestArchivedProof(row.id);
+  assert.equal(proof.window,'2026-10-28:daily');
+  const updated=f.store.update(row.id,1,{linkIds:['link-3','link-4'],cadence:'weekly'});
+  f.store.remove(row.id,updated.version);
+  const artifact=f.store.archivedReport(row.id,proof.window,proof.runId,'html');
+  assert.equal(artifact.bytes.toString('utf8'),'<html>report</html>');
+  assert.equal(artifact.hash,proof.htmlHash);
+  assert.throws(()=>f.store.archivedReport(row.id,proof.window,'0'.repeat(64),'html'),/不存在/);
+  const directory=path.join(f.root,row.id,'2026-10-28_daily.report');
+  const file=path.join(directory,'manifest.json'),manifest=JSON.parse(fs.readFileSync(file,'utf8')),altered='updated report bytes';
+  fs.writeFileSync(path.join(directory,'report.html'),altered);
+  fs.writeFileSync(file,JSON.stringify({...manifest,htmlHash:createHash('sha256').update(altered).digest('hex')}));
+  assert.throws(()=>f.store.archivedReport(row.id,proof.window,proof.runId,'json'),/原始审计不一致/);
+  assert.equal(fs.readFileSync(path.join(directory,'report.html'),'utf8'),altered);
+ }finally{f.close();}
+});

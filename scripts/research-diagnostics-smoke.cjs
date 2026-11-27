@@ -49,10 +49,10 @@ async function seed(){
  const scheduled=scheduler.create({projectId:reportProject.id,linkIds:reportProject.links.map(r=>r.linkId),cadence:'daily',timeOfDay:'00:00',requestId:'isolated-local-report-0001'});
  dataLakeCatalog.close();
  stateStore.close();
- return scheduled.id;
+ return {scheduleId:scheduled.id,reportProjectId:reportProject.id};
 }
 async function main(){
- const scheduleId=await seed();
+ const {scheduleId,reportProjectId}=await seed();
  const probe=net.createServer();await new Promise((resolve,reject)=>{probe.once('error',reject);probe.listen(0,'127.0.0.1',resolve);});
  const port=probe.address().port;await new Promise(resolve=>probe.close(resolve));
  const base='http://127.0.0.1:'+port,env={...process.env};
@@ -96,7 +96,8 @@ async function main(){
    assert.equal(await reportPage.locator('script,link,[src],[href]').count(),0);
    await reportPage.pdf({path:path.join(data,'scheduled-local-report-print.pdf'),format:'A4',printBackground:true});
   }finally{await offline.close();}
-  const page=await context.newPage(),requests=[];
+  const page=await context.newPage(),requests=[],pageErrors=[];
+  page.on('pageerror',error=>pageErrors.push(error.message));
   page.on('request',r=>{if(/\/api\/(evidence-gaps|source-health\/dashboard|audit\/timeline)/.test(r.url()))requests.push(r.method());});
   await page.goto(base+'/?market=stocks&workspace=research-lab',{waitUntil:'domcontentloaded'});
   const panel=page.locator('[data-research-diagnostics]');await panel.locator(':scope > summary').click();
@@ -174,6 +175,78 @@ async function main(){
   await cryptoProject.getByRole('button',{name:'打开项目'}).click();
   await page.locator('#market-workspace-shell[data-market-scope="crypto"]').waitFor();
   await page.locator('[data-project-detail]').getByRole('heading',{name:'隔离分页项目 0 · v1'}).waitFor();
+  await page.evaluate(async projectId=>{
+   window.setMarketScope('stocks',{openTab:false});window.openWorkspace('research-lab');
+   await window.MoneyWorkspaceModules.ensure('research');
+   await window.MoneyResearchProjects.open({id:projectId,market:'stocks'});
+  },reportProjectId);
+  const plans=page.locator('[data-local-report-plans]');await plans.locator(':scope > summary').click();
+  const listPlans=()=>context.request.get(base+'/api/report-schedules?'+new URLSearchParams({projectId:reportProjectId,market:'stocks'})).then(r=>r.json()).then(x=>x.data);
+  const seedRecords=await listPlans();assert.equal(seedRecords.length,1);
+  await plans.locator('[data-report-list]').click();
+  const htmlDownload=plans.getByRole('link',{name:'下载已核对报告 HTML'}),jsonDownload=plans.getByRole('link',{name:'下载已核对报告 JSON'});
+  await htmlDownload.waitFor();await jsonDownload.waitFor();
+  const archiveHref=await htmlDownload.getAttribute('href'),archiveJsonHref=await jsonDownload.getAttribute('href');
+  const archive=await context.request.get(base+archiveHref);
+  assert.equal(archive.status(),200);assert.equal(archive.headers()['cache-control'],'private, no-store');
+  assert.equal(archive.headers()['x-artifact-hash'],manifest.htmlHash);
+  assert.deepEqual(await archive.body(),fs.readFileSync(htmlFile));
+  const archiveJson=await context.request.get(base+archiveJsonHref);
+  assert.equal(archiveJson.status(),200);assert.equal(archiveJson.headers()['x-artifact-hash'],manifest.jsonHash);
+  assert.deepEqual(await archiveJson.body(),fs.readFileSync(jsonFile));
+  const otherMarket=new URL(archiveHref,base);otherMarket.searchParams.set('market','crypto');
+  assert.equal((await context.request.get(otherMarket.href)).status(),404);
+  await htmlDownload.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
+  const [reportDownload]=await Promise.all([page.waitForEvent('download'),htmlDownload.tap()]);
+  await reportDownload.saveAs(path.join(data,'scheduled-report-download.html'));
+  assert.deepEqual(fs.readFileSync(path.join(data,'scheduled-report-download.html')),fs.readFileSync(htmlFile));
+  const currentCsrf=(await context.cookies(base)).find(cookie=>cookie.name==='mm_csrf')?.value;
+  assert.ok(currentCsrf,'the browser holds the current CSRF cookie after session refresh');
+  assert.equal((await context.request.post(base+'/api/report-schedules',{headers:{'X-CSRF-Token':decodeURIComponent(currentCsrf)},data:{}})).status(),428);
+  assert.equal((await context.request.post(base+'/api/report-schedules/preview',{data:{}})).status(),403);
+  const editor=plans.locator('[data-report-editor]');await editor.locator('summary').click();
+  await editor.locator('[name=cadence]').selectOption('weekly');await editor.locator('[name=timeOfDay]').fill('23:59');
+  const reportInputs=await editor.locator('[name=linkIds]').all();
+  assert.equal(reportInputs.length,2,'the open project shares both fixed references with its report planner');
+  for(const input of reportInputs)await input.check();
+  await editor.locator('button[type=submit]').click();
+  let confirm=plans.locator('[data-report-confirm]');
+  try{await confirm.waitFor({timeout:10000});}
+  catch(error){
+   await page.screenshot({path:path.join(data,'report-plan-failed-preview.png')});
+   throw Error('report preview: '+await plans.locator('[role=status]').innerText()+'; '+pageErrors.join('; ')+'; '+error.message);
+  }
+  assert.equal((await listPlans()).length,1);
+  page.once('dialog',dialog=>dialog.dismiss());await confirm.click();assert.equal((await listPlans()).length,1);
+  page.once('dialog',dialog=>dialog.accept());await confirm.click();
+  await plans.getByText('找到 2 个保存的计划。',{exact:true}).waitFor();
+  const created=(await listPlans()).find(record=>record.id!==scheduleId);assert.equal(created.version,1);
+  const recordRow=plans.locator('article').filter({hasText:'每周一 23:59'});
+  await recordRow.getByRole('button',{name:'预览暂停'}).click();
+  confirm=plans.getByRole('button',{name:'确认暂停'});page.once('dialog',dialog=>dialog.accept());await confirm.click();
+  await recordRow.getByText('每周一 23:59 · 已暂停',{exact:true}).waitFor();
+  assert.equal((await listPlans()).find(row=>row.id===created.id).version,2);
+  await recordRow.getByRole('button',{name:'修改',exact:true}).click();
+  await editor.locator('[name=timeOfDay]').fill('23:58');await editor.locator('button[type=submit]').click();
+  page.once('dialog',dialog=>dialog.accept());await plans.getByRole('button',{name:'确认修改'}).click();
+  const modified=plans.locator('article').filter({hasText:'每周一 23:58'});
+  await modified.getByText('每周一 23:58 · 已暂停',{exact:true}).waitFor();
+  await modified.getByRole('button',{name:'预览恢复'}).click();
+  page.once('dialog',dialog=>dialog.accept());await plans.getByRole('button',{name:'确认恢复'}).click();
+  await modified.getByText('每周一 23:58 · 已启用',{exact:true}).waitFor();
+  for(const theme of ['light','dark','money'])for(const width of [375,390,1003,1440]){
+   await page.setViewportSize({width,height:844});
+   await page.evaluate(t=>t==='light'?document.documentElement.removeAttribute('data-theme'):document.documentElement.setAttribute('data-theme',t),theme);
+   assert.ok(await plans.evaluate(el=>el.scrollWidth<=el.clientWidth+1),theme+' '+width+' report plans fit');
+  }
+  await page.setViewportSize({width:390,height:844});
+  const removal=modified.getByRole('button',{name:'预览移除'});await removal.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));await removal.tap();
+  confirm=plans.getByRole('button',{name:'确认移除'});await confirm.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
+  await page.screenshot({path:path.join(data,'report-plan-money-390.png')});
+  page.once('dialog',dialog=>dialog.accept());await confirm.tap();
+  await plans.getByText('找到 1 个保存的计划。',{exact:true}).waitFor();
+  assert.deepEqual((await listPlans()).map(row=>row.id),[scheduleId]);
+  assert.equal(fs.existsSync(htmlFile),true,'removing a schedule preserves published artifacts');
   const guest=await browser.newContext();try{
    assert.equal((await guest.request.post(base+'/api/auth/guest')).status(),200);
    assert.equal((await guest.request.get(base+href)).status(),403);
@@ -181,6 +254,8 @@ async function main(){
    assert.equal((await guest.request.get(base+auditCsv)).status(),403);
    assert.equal((await guest.request.get(base+'/api/workspace/search?q=fixture')).status(),403);
    assert.equal((await guest.request.get(base+'/api/report-schedules/'+scheduleId)).status(),403);
+   assert.equal((await guest.request.post(base+'/api/report-schedules/preview',{data:{}})).status(),403);
+   assert.equal((await guest.request.get(base+archiveHref)).status(),403);
   }finally{await guest.close();}
   console.log(JSON.stringify({status:'passed',artifacts:data}));
  }finally{if(browser)await browser.close();child.kill('SIGTERM');fs.closeSync(serverLog);}
