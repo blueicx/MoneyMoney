@@ -169,6 +169,7 @@ test('start emits a usable descriptor and a failing isolated worker preserves it
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'mm-soak-launch-')),scripts=path.join(root,'scripts');
  const dir=path.join(root,'evidence'),descriptorFile=path.join(root,'descriptor.json');
  const supervisor=path.join(scripts,'soak-supervisor.cjs');
+ let launch;
  try{
   fs.mkdirSync(scripts);fs.mkdirSync(path.join(root,'dist'));
   fs.cpSync(path.resolve(__dirname,'../scripts/lib'),path.join(scripts,'lib'),{recursive:true});
@@ -179,7 +180,7 @@ test('start emits a usable descriptor and a failing isolated worker preserves it
    process.send({type:'soak-heartbeat',runId:process.env.MONEYMONEY_SOAK_RUN_ID,stage:'measurement',
     phase:'sample',measurementStartedAt:new Date().toISOString(),measuredElapsedMs:0},()=>process.exit(17));
   `);
-  const launch=JSON.parse(execFileSync(process.execPath,[supervisor,'start','--dir',dir],{encoding:'utf8',timeout:15000}));
+  launch=JSON.parse(execFileSync(process.execPath,[supervisor,'start','--dir',dir],{encoding:'utf8',timeout:15000}));
   fs.writeFileSync(descriptorFile,JSON.stringify(launch));
   assert.equal(launch.schema,2);assert.equal(launch.clean,root);assert.equal(launch.supervisorDir,dir);
   let record;
@@ -192,5 +193,17 @@ test('start emits a usable descriptor and a failing isolated worker preserves it
   assert.equal(observed.status,'failed');assert.match(observed.reason,/exited 17/);
   assert.equal(observed.stage,'measurement');assert.ok(observed.measurementStartedAt);
   assert.equal(observed.elapsedMs,0);assert.equal(record.requestedMinutes,1440);
- }finally{fs.rmSync(root,{recursive:true,force:true,maxRetries:6,retryDelay:200});}
+ }finally{
+  // On Windows the detached worker can still hold its cwd after writing its
+  // terminal record. Never remove the fixture while that process is live.
+  if(launch){
+   const deadline=Date.now()+10000;
+   let identity=state.processIdentity(launch.pid);
+   while(Date.now()<deadline&&identity===launch.processIdentity){await delay(100);identity=state.processIdentity(launch.pid);}
+   assert.notEqual(identity,launch.processIdentity,'fixture worker did not exit');
+  }
+  const target=fs.realpathSync(root),relative=path.relative(fs.realpathSync(os.tmpdir()),target);
+  assert.ok(/^mm-soak-launch-[^/\\]+$/.test(relative),'refusing to remove a non-fixture directory');
+  await fs.promises.rm(target,{recursive:true,force:true,maxRetries:8,retryDelay:120});
+ }
 });
