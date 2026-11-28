@@ -1108,7 +1108,14 @@ async function main() {
         const audit=await page.locator('#mm-research-lab').evaluate(lab=>{
           const visible=node=>node.getClientRects().length&&getComputedStyle(node).visibility!=='hidden';
           const controls=[...lab.querySelectorAll('input,select,textarea,button,summary')].filter(visible);
+          const legacyLabels=[...lab.querySelectorAll('#research-statistics-audit .compact-controls > label')].filter(visible);
+          const legacyLabelsAboveInputs=legacyLabels.length===2&&legacyLabels.every(node=>{
+            const text=[...node.childNodes].find(n=>n.nodeType===Node.TEXT_NODE&&n.textContent.trim());
+            const range=document.createRange();range.selectNode(text);
+            return node.querySelector('input').getBoundingClientRect().top>=range.getBoundingClientRect().bottom-1;
+          });
           return {viewport:innerWidth,document:document.documentElement.scrollWidth,
+            legacyLabelsAboveInputs,
             disclosures:[...lab.querySelectorAll('details[open]')].filter(visible).length,controls:controls.length,
             clipped:controls.filter(node=>{const box=node.getBoundingClientRect();return box.left < -2 || box.right > innerWidth+2;})
               .map(node=>({tag:node.tagName,label:(node.getAttribute('aria-label')||node.name||node.textContent).trim().slice(0,90),box:node.getBoundingClientRect().toJSON()}))};
@@ -1127,7 +1134,7 @@ async function main() {
     }
     fs.writeFileSync(path.join(isolatedDataDir,'research-disclosure-audit.json'),JSON.stringify(disclosureAudit,null,2));
     assert.ok(disclosureAudit.every(row=>row.disclosures>0&&row.controls>0),'expanded research forms are present in every tab');
-    const clippedDisclosures=disclosureAudit.filter(row=>row.document>row.viewport+2||row.clipped.length);
+    const clippedDisclosures=disclosureAudit.filter(row=>row.document>row.viewport+2||row.clipped.length||!row.legacyLabelsAboveInputs);
     assert.deepEqual(clippedDisclosures,[],`expanded research controls overflow: ${JSON.stringify(clippedDisclosures)}`);
     await page.setViewportSize({ width: 390, height: 844 });
     assert.equal(await page.locator('#center-workspace').isVisible(), true);
