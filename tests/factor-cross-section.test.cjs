@@ -70,3 +70,35 @@ test('rolling validation reports folds and insufficient windows', () => {
 test('rolling validation refuses too few periods', () => {
   assert.throws(() => runRollingFactorValidation({ periods: [{ asOf: '2026-01-01T00:00:00Z', observations: [] }], trainPeriods: 1, testPeriods: 1 }), /至少/);
 });
+
+test('rank IC preserves instrument pairs, ties and constant-sample uncertainty',()=>{
+ const sample=universe.members.slice(0,3),u={...universe,members:sample};
+ const rows=sample.map((m,i)=>observation(m.instrument,[3,1,2][i],[1,3,2][i]));
+ const result=analyzeCrossSection({universe:u,observations:rows});
+ assert.equal(result.rankIc,-1);assert.equal(result.industryRankIc[0].rankIc,-1);
+ assert.equal(analyzeCrossSection({universe:u,observations:[rows[2],rows[0],rows[1]]}).rankIc,-1,'row order does not change paired ranks');
+ const tied=sample.map((m,i)=>observation(m.instrument,[1,1,2][i],[3,2,1][i]));
+ assert.equal(analyzeCrossSection({universe:u,observations:tied}).rankIc,-.866);
+ const constant=sample.map((m,i)=>observation(m.instrument,5,i));
+ assert.equal(analyzeCrossSection({universe:u,observations:constant}).rankIc,null);
+ assert.equal(analyzeCrossSection({universe:u,observations:constant}).industryRankIc[0].rankIc,null);
+});
+test('rolling IC uses paired ranks and does not count decreasing signals as hits',()=>{
+ const periods=Array.from({length:4},(_,i)=>({asOf:`2026-0${i+1}-01T00:00:00Z`,observations:universe.members.slice(0,3).map((m,j)=>observation(m.instrument,j+1,3-j))}));
+ const result=runRollingFactorValidation({periods,trainPeriods:1,testPeriods:1,minSamples:3});
+ assert.equal(result.meanTrainIc,-1);assert.equal(result.meanTestIc,-1);assert.equal(result.testHitRate,0);
+});
+test('paired ranks report partial correlation and stay finite for large valid factors',()=>{
+ const u={...universe,members:universe.members.slice(0,5).map(m=>({...m,industry:'all'}))};
+ const returns=[1,3,5,2,4];
+ const r=analyzeCrossSection({universe:u,observations:u.members.map((m,i)=>observation(m.instrument,i+1,returns[i]))});assert.equal(r.rankIc,.5);assert.equal(r.calculationVersion,'factor-paired-ranks:v2');
+ const hugeRows=u.members.map((m,i)=>observation(m.instrument,(i+1)*2e307,5-i));
+ const huge=analyzeCrossSection({universe:u,observations:[3,1,4,0,2].map(i=>hugeRows[i])});assert.equal(huge.rankIc,-1);assert.equal(huge.industryRankIc[0].rankIc,-1);
+ assert.equal(analyzeCrossSection({universe:u,observations:u.members.map((m,i)=>observation(m.instrument,1e308,i))}).rankIc,null);
+});
+test('rolling rejects nonfinite or missing numeric fields instead of inventing ranks',()=>{
+ for(const value of [NaN,Infinity,undefined]){
+  const periods=Array.from({length:3},(_,i)=>({asOf:`2026-0${i+1}-01T00:00:00Z`,observations:universe.members.slice(0,3).map((m,j)=>observation(m.instrument,j===1?value:j,3-j))}));
+  assert.throws(()=>runRollingFactorValidation({periods,trainPeriods:1,testPeriods:1,minSamples:3}),/因子|有限|数值|观测/);
+ }
+});

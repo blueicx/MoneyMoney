@@ -31,6 +31,7 @@ export interface CrossSectionGroup {
 }
 
 export interface CrossSectionResult {
+  calculationVersion: 'factor-paired-ranks:v2';
   dataStatus: 'ready' | 'partial' | 'unavailable';
   universeId: string;
   universeHash: string;
@@ -50,16 +51,21 @@ const instrumentPattern = /^stock:us:[A-Z][A-Z0-9.-]{0,14}$/;
 const minimumIndustrySamples = 3;
 
 function rank(values: readonly number[]): number[] {
-  return values.map((value, index) => ({ value, index })).sort((a, b) => a.value - b.value || a.index - b.index).map((row, position, sorted) => {
-    let tieEnd = position;
-    while (tieEnd + 1 < sorted.length && sorted[tieEnd + 1].value === row.value) tieEnd += 1;
-    const average = (position + tieEnd) / 2 + 1;
-    return average;
-  });
+  const sorted = values.map((value, index) => ({ value, index })).sort((a, b) => a.value - b.value || a.index - b.index);
+  const ranks = new Array<number>(values.length);
+  for (let start = 0; start < sorted.length;) {
+    let end = start + 1;
+    while (end < sorted.length && sorted[end].value === sorted[start].value) end += 1;
+    const average = (start + end - 1) / 2 + 1;
+    for (let position = start; position < end; position += 1) ranks[sorted[position].index] = average;
+    start = end;
+  }
+  return ranks;
 }
 
 function rankIc(values: readonly number[], forwardReturns: readonly number[]): number | null {
   if (values.length < 3 || values.length !== forwardReturns.length) return null;
+  if (values.some(value => !Number.isFinite(value)) || forwardReturns.some(value => !Number.isFinite(value))) throw new Error('排名观测必须为有限数值');
   const left = rank(values);
   const right = rank(forwardReturns);
   const mean = (rows: readonly number[]) => rows.reduce((sum, value) => sum + value, 0) / rows.length;
@@ -81,9 +87,13 @@ function rankIc(values: readonly number[], forwardReturns: readonly number[]): n
 
 function zScores(values: readonly number[]): number[] {
   if (values.length < 2) return values.map(() => 0);
-  const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
-  const sd = Math.sqrt(values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / values.length);
-  return sd ? values.map(value => (value - mean) / sd) : values.map(() => 0);
+  // Scaling preserves standardized scores while keeping sums and squares finite.
+  const scale = values.reduce((maximum, value) => Math.max(maximum, Math.abs(value)), 0);
+  if (!scale) return values.map(() => 0);
+  const scaled = values.map(value => value / scale);
+  const mean = scaled.reduce((sum, value) => sum + value, 0) / values.length;
+  const sd = Math.sqrt(scaled.reduce((sum, value) => sum + (value - mean) ** 2, 0) / values.length);
+  return sd ? scaled.map(value => (value - mean) / sd) : values.map(() => 0);
 }
 
 function hashes(value: unknown): value is string {
@@ -186,11 +196,12 @@ export function analyzeCrossSection(input: {
   const industryRankIc = [...usableIndustries].map(industry => {
     const slice = returnRows.filter(row => row.industry === industry);
     const value = rankIc(slice.map(row => row.zScore), slice.map(row => row.forwardReturn!));
-    return { industry, samples: slice.length, rankIc: value === null ? null : Number(value.toFixed(4)), reason: value === null ? '行业内有效对照不足 3 个或存在重复值' : null };
+    return { industry, samples: slice.length, rankIc: value === null ? null : Number(value.toFixed(4)), reason: value === null ? '行业内有效对照不足 3 个或排名无方差' : null };
   });
   const matched = rows.length;
   const dataStatus: CrossSectionResult['dataStatus'] = matched === 0 ? 'unavailable' : matched < input.universe.members.length || excluded.length ? 'partial' : 'ready';
   const payload = {
+    calculationVersion: 'factor-paired-ranks:v2' as const,
     dataStatus,
     universeId: input.universe.id,
     universeHash: input.universe.contentHash,
@@ -227,6 +238,7 @@ export interface RollingFold {
 }
 
 export interface RollingValidationResult {
+  calculationVersion: 'factor-paired-ranks:v2';
   dataStatus: 'ready' | 'partial' | 'insufficient';
   folds: RollingFold[];
   meanTrainIc: number | null;
@@ -253,6 +265,9 @@ export function runRollingFactorValidation(input: {
   sorted.forEach(period => {
     if (typeof period.asOf !== 'string' || !Number.isFinite(Date.parse(period.asOf))) throw new Error('观测期时点无效');
     if (!Array.isArray(period.observations)) throw new Error('观测期内缺少观测数组');
+    period.observations.forEach((row: FactorObservation) => {
+      if (!row || typeof row !== 'object' || [row.value, row.forwardReturn].some(value => value !== null && (typeof value !== 'number' || !Number.isFinite(value)))) throw new Error('因子与前向收益观测必须为有限数值或明确缺失');
+    });
   });
   const folds: RollingFold[] = [];
   for (let start = 0; start + trainPeriods + testPeriods <= sorted.length; start += testPeriods) {
@@ -282,6 +297,7 @@ export function runRollingFactorValidation(input: {
   const trainValues = folds.filter(fold => fold.trainIc !== null).map(fold => fold.trainIc!);
   const dataStatus: RollingValidationResult['dataStatus'] = testValues.length === folds.length ? 'ready' : testValues.length ? 'partial' : 'insufficient';
   const payload = {
+    calculationVersion: 'factor-paired-ranks:v2' as const,
     dataStatus,
     folds,
     meanTrainIc: trainValues.length ? Number((trainValues.reduce((sum, value) => sum + value, 0) / trainValues.length).toFixed(4)) : null,
