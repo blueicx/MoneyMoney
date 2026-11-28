@@ -586,3 +586,12 @@
 - 构建、24 项财报／审计定向隔离测试及真实隔离应用浏览器通过。浏览器核验三主题四宽度、HTML 转义、取消／确认、原批注读取、访客与 CSRF 拒绝、runner 记录不变；服务子进程使用断网守卫，隔离目录运行。首次浏览器因测试先前关闭了父进程 fixture 数据库而失败，已改用独立隔离读取连接后通过，不将该失败当作产品缺陷或通过证据。
 - 最终浏览器工件 `C:\Users\blueice\AppData\Local\Temp\mm-professional-smoke-kMlr6j`；已查看 `annotation-preview-money-390.png`，SHA-256 `95FA15AB96236FD0FD67B6D4DBC2D5907C081CEB7F7C11F144D881A54D33787D`。日志 `E:\MYC\mm-2026-11-28-filing-confirmation-browser-final.log`，SHA-256 `89983860C3EEE0CDCFE8EEA4675E20026B1711C3E69902846AB853F01FDD6F17`。
 - 最终串行全量回归 611 文件、2932 项通过，0 失败、取消或跳过，退出码 0；日志 `E:\MYC\mm-2026-11-28-filing-confirmation-final-regression.log`，SHA-256 `923E44BD7441DD07272EA2A3182DD68812144BCD18F0E34ABD2A85A3F7370A99`。两份工作区数据库 Hash 未变。未推送或部署；本批 dirty 构建不作为最终发布身份。
+
+## 历史标的池的预览与明确确认（2026-11-28）
+
+- 原管理员直接保存入口返回 428；先只读预览已保存成员证据，再单独明确确认。签名绑定作者、输入、成员与来源 Hash、当前目录 Hash／修订和 5 分钟有效期；预览不新建来源或保存记录。
+- 确认在同一 SQLite 事务内重新核验目录与来源，保存实际核验的那一份观察、独立版本化确认收据和审计。两份审计任一失败全部回滚；两连接的旧版本拒绝，来源修订后需重新预览。实际 createdAt 保留服务器保存时间，不回填历史截止时点。内部旧 capture 和旧记录读取保持兼容，旧请求缺少收据时不补造新确认。
+- 已确认同键重试核验签名与持久化收据，过期后可返回原记录；未确认过期请求拒绝。页面取消不保存；输入、市场或工作区改变清除预览并丢弃迟到响应；响应丢失时沿用原键、版本和签名重试。
+- 10 项定向隔离测试、构建与真实隔离浏览器通过。浏览器检查取消／确认／幂等、访客与 CSRF、三主题四宽度、按钮不被底部导航遮挡、模拟账本不变。服务以临时 cwd、断网守卫和清空凭据的隔离环境运行。工件 `C:\Users\blueice\AppData\Local\Temp\mm-eight-expansions-browser-vROuKf`；已查看 `universe-preview-money-390.png`。浏览器日志 `E:\MYC\mm-2026-11-28-universe-confirmation-browser.log`，SHA-256 `FB62CE23A3722F0D354C4FB5D11A36C61A2C4BA215E992EC2F6A5FE17D1B3899`。
+- 最终串行全量回归 611 文件、2936 项通过，失败／取消／跳过均 0，退出码 0；日志 `E:\MYC\mm-2026-11-28-universe-confirmation-final-regression.log`，SHA-256 `01373632C000988A803EC16B550F2ECA832A95FCB5310AC9592418D3FB429B69`。两份工作区数据库 Hash 未变；尚未推送或部署，dirty 构建身份不作为最终发布身份。
+- 因子入口仍保留旧客户端观测口径，本批不宣称其来源已绑定；接续检查另发现排序配对风险，将以独立红灯用例和修正验收记录处理。性能及 24 小时结果未升级。

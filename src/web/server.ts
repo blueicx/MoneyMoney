@@ -874,7 +874,7 @@ app.use('/api/research/statistics',createResearchStatisticsRouter({
     return {saved,ledger:researchContextLedger.list(market as MarketId,timestamp)};
   },
 }));
-const historicalUniverseStore=new HistoricalUniverseStore(stateStore,id=>decisionIntelligenceStore.getEvidence(id));
+const historicalUniverseStore=new HistoricalUniverseStore(stateStore,id=>decisionIntelligenceStore.getEvidence(id),Date.now,crypto.createHmac('sha256',config.jwtSecret).update('historical-universe-confirmation:v1').digest());
 app.use('/api/research/historical-universes',createHistoricalUniverseRouter(historicalUniverseStore,verifyCsrfRequest));
 const recoveryJournalRoot=path.resolve(DATA_ROOT);
 const recoveryJournal=new OptionRecoveryJournal(relative=>{const target=path.resolve(recoveryJournalRoot,relative);if(target!==recoveryJournalRoot&&!target.startsWith(recoveryJournalRoot+path.sep))throw Error('恢复日志路径越界');return target;});

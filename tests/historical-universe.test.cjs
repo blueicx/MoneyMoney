@@ -50,3 +50,52 @@ test('unavailable or failed source evidence cannot be frozen as a member observa
   }
  }finally{f.close();}
 });
+test('universe preview is read-only and signed confirmation binds the source, actor, version and durable request',()=>{
+ const f=fixture();let now=Date.parse('2025-06-01T00:00:00Z');try{
+  const {HistoricalUniverseStore}=require('../src/features/historical-universe');
+  const row=f.evidence({members:[{instrument:'stock:us:AAPL',industry:null,status:'unknown'}]});f.rows.set(row.id,row);
+  const key=Buffer.alloc(32,3),store=new HistoricalUniverseStore(f.state,id=>f.rows.get(id)||null,()=>now,key);
+  const input={market:'stocks',evidenceId:row.id,asOf:'2025-02-01T00:00:00Z',requestId:'universe-confirm-0001'};
+  const draft=store.preview(input,'owner');
+  assert.equal(store.list(new Date(now).toISOString()).length,0);assert.equal(f.state.listAudits().length,0);
+  const proof={expectedRevision:draft.revision,expiresAt:draft.expiresAt,previewHash:draft.preview.contentHash,previewToken:draft.previewToken,acknowledge:true};
+  assert.throws(()=>store.confirm(input,{...proof,acknowledge:false},'owner'),/明确确认/);
+  assert.throws(()=>store.confirm(input,proof,'other-owner'),/签名/);
+  assert.throws(()=>store.confirm(input,{...proof,previewHash:'f'.repeat(64)},'owner'),/签名/);
+  now=draft.expiresAt;assert.throws(()=>store.confirm(input,proof,'owner'),/过期/);now-=1000;
+  const saved=store.confirm(input,proof,'owner');assert.equal(saved.members.length,1);
+  const auditCount=f.state.listAudits().length;now+=600000;
+  const reopened=new HistoricalUniverseStore(f.state,id=>f.rows.get(id)||null,()=>now,key);
+  assert.equal(reopened.confirm(input,proof,'owner').id,saved.id);assert.equal(f.state.listAudits().length,auditCount);
+ }finally{f.close();}
+});
+test('confirmation rejects changed sources, competing versions and legacy receipts, and rolls back audit failure',()=>{
+ const f=fixture();try{
+  const {HistoricalUniverseStore}=require('../src/features/historical-universe');
+  const now=()=>Date.parse('2025-06-01T00:00:00Z'),key=Buffer.alloc(32,8),store=new HistoricalUniverseStore(f.state,id=>f.rows.get(id)||null,now,key);
+  const row=f.evidence({members:[{instrument:'stock:us:AAPL',industry:null,status:'unknown'}]});f.rows.set(row.id,row);
+  const input={market:'stocks',evidenceId:row.id,asOf:'2025-02-01T00:00:00Z',requestId:'universe-conflict-0001'};
+  const draft=store.preview(input,'owner'),proof={expectedRevision:draft.revision,expiresAt:draft.expiresAt,previewHash:draft.preview.contentHash,previewToken:draft.previewToken,acknowledge:true};
+  const changed=f.evidence({members:[{instrument:'stock:us:MU',industry:null,status:'unknown'}]},{id:row.id});f.rows.set(row.id,changed);
+  assert.throws(()=>store.confirm(input,proof,'owner'),/Hash|变化/);f.rows.set(row.id,row);
+  const append=f.state.appendAudit;f.state.appendAudit=()=>{throw Error('audit unavailable');};
+  assert.throws(()=>store.confirm(input,proof,'owner'),/audit/);f.state.appendAudit=append;
+  assert.equal(store.list(new Date(now()).toISOString()).length,0);assert.equal(f.state.get('historical-universe:confirmation:v1:'+input.requestId),null);
+  const {SQLiteStateStore}=require('../src/storage/sqlite-state'),otherState=new SQLiteStateStore(f.state.health.databasePath),other=new HistoricalUniverseStore(otherState,id=>f.rows.get(id)||null,now,key);
+  try{const competing={...input,requestId:'universe-conflict-0002'},d=other.preview(competing,'owner');other.confirm(competing,{expectedRevision:d.revision,expiresAt:d.expiresAt,previewHash:d.preview.contentHash,previewToken:d.previewToken,acknowledge:true},'owner');}finally{otherState.close();}
+  assert.throws(()=>store.confirm(input,proof,'owner'),/版本/);
+  const legacy={...input,requestId:'universe-legacy-00001'},d=store.preview(legacy,'owner');store.capture(legacy);
+  assert.throws(()=>store.confirm(legacy,{expectedRevision:d.revision,expiresAt:d.expiresAt,previewHash:d.preview.contentHash,previewToken:d.previewToken,acknowledge:true},'owner'),/历史请求|凭据/);
+ }finally{f.close();}
+});
+test('confirmation persists exactly the observation it verified and both audits roll back atomically',()=>{
+ const f=fixture();try{
+  const {HistoricalUniverseStore}=require('../src/features/historical-universe');
+  const row=f.evidence({members:[{instrument:'stock:us:AAPL',industry:null,status:'unknown'}]});f.rows.set(row.id,row);
+  let reads=0;const store=new HistoricalUniverseStore(f.state,id=>{reads++;return f.rows.get(id)||null;},()=>Date.parse('2025-06-01T00:00:00Z'),Buffer.alloc(32,6));
+  const input={market:'stocks',evidenceId:row.id,asOf:'2025-02-01T00:00:00Z',requestId:'universe-atomic-00001'},d=store.preview(input,'owner'),p={expectedRevision:d.revision,expiresAt:d.expiresAt,previewHash:d.preview.contentHash,previewToken:d.previewToken,acknowledge:true};
+  const append=f.state.appendAudit.bind(f.state);f.state.appendAudit=value=>{if(value.action==='historical-universe-confirmed')throw Error('confirmation audit failure');return append(value);};
+  assert.throws(()=>store.confirm(input,p,'owner'),/confirmation audit/);assert.equal(f.state.listAudits().length,0);assert.equal(store.list('2025-06-01T00:00:00Z').length,0);f.state.appendAudit=append;
+  reads=0;store.confirm(input,p,'owner');assert.equal(reads,1,'read once inside the confirmation transaction');
+ }finally{f.close();}
+});

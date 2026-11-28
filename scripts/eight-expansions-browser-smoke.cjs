@@ -1,5 +1,5 @@
 const assert=require('node:assert/strict'),crypto=require('node:crypto'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),{spawn}=require('node:child_process'),{chromium}=require('playwright');
-const root=path.resolve(__dirname,'..'),dir=fs.mkdtempSync(path.join(os.tmpdir(),'mm-eight-expansions-browser-'));process.env.MONEYMONEY_DATA_DIR=dir;
+const root=path.resolve(__dirname,'..'),dir=fs.mkdtempSync(path.join(os.tmpdir(),'mm-eight-expansions-browser-'));process.env.MONEYMONEY_DATA_DIR=dir;process.env.NETWORK='mainnet';
 
 async function main(){
  let browser,child;
@@ -20,7 +20,7 @@ async function main(){
 
   const env={...process.env,APP_HOST:'127.0.0.1',APP_PORT:'3199',MONEYMONEY_LOGIN_USER:'eight-expansion-owner',MONEYMONEY_LOGIN_PASS:'eight-expansion-isolated-password',MONEYMONEY_JWT_SECRET:'eight-expansion-isolated-secret-0123456789',AI_PAPER_TRADING_ENABLED:'false',TELEGRAM_NETWORK_ENABLED:'false',TELEGRAM_POLLING_ENABLED:'false',MONEYMONEY_DISABLE_GURU_REFRESH:'true',MONEYMONEY_KLINE_STREAM_ENABLED:'false'};
   for(const key of Object.keys(env))if(/TOKEN|API_KEY|WEBHOOK|PRIVATE_KEY|BARK_DEVICE_KEY|TELEGRAM_CHAT|TELEGRAM_ALLOWED|TELEGRAM_ADMIN/.test(key))env[key]='';
-  child=spawn(process.execPath,['--require',path.join(root,'tests/helpers/offline-drill-guard.cjs'),'dist/web/server.js'],{cwd:root,env,stdio:'ignore'});
+  child=spawn(process.execPath,['--require',path.join(root,'tests/helpers/offline-drill-guard.cjs'),path.join(root,'dist/web/server.js')],{cwd:dir,env,stdio:'ignore'});
   const base='http://127.0.0.1:3199';let healthy=false;
   for(let index=0;index<90;index++){try{if((await fetch(base+'/api/health/live')).ok){healthy=true;break;}}catch{}await new Promise(resolve=>setTimeout(resolve,200));}
   assert.ok(healthy,'isolated application starts');
@@ -30,7 +30,29 @@ async function main(){
   page.on('pageerror',error=>errors.push(error.message));page.on('request',request=>{if(request.url().includes('/api/research/'))requests.push(request.url());});
   await page.goto(base+'/login');await page.fill('#username',env.MONEYMONEY_LOGIN_USER);await page.fill('#password',env.MONEYMONEY_LOGIN_PASS);await Promise.all([page.waitForURL(url=>url.pathname==='/'),page.click('#submitBtn')]);
   await page.waitForFunction(()=>window.mm_dashboardCoreReady&&typeof openWorkspace==='function');await page.evaluate(()=>{setMarketScope('stocks');openWorkspace('research-lab');});
-  const universe=page.locator('[data-historical-universe]');await universe.waitFor({state:'visible'});await universe.locator(':scope > summary').click();await universe.locator('[data-evidence-id]').fill(universeEvidence.id);await universe.locator('[data-asof]').fill('2026-01-03T00:00:00Z');await universe.locator('[data-capture]').click();await universe.locator('[data-output]').filter({hasText:'stock:us:OLD'}).waitFor();assert.match(await universe.locator('[data-output]').innerText(),/delisted/);
+  const universe=page.locator('[data-historical-universe]');await universe.waitFor({state:'visible'});await universe.locator(':scope > summary').click();await universe.locator('[data-evidence-id]').fill(universeEvidence.id);await universe.locator('[data-asof]').fill('2026-01-03T00:00:00Z');
+  const listUniverses=async()=>{const r=await page.request.get(base+'/api/research/historical-universes?'+new URLSearchParams({asOf:new Date().toISOString()}));assert.equal(r.status(),200);return (await r.json()).data;};
+  const universeLedger=(await page.request.get(base+'/api/paper/ledger').then(r=>r.json())).data;
+  const [universePreviewResponse]=await Promise.all([page.waitForResponse(r=>r.url().endsWith('/historical-universes/preview')),universe.locator('[data-capture]').click()]);
+  assert.equal(universePreviewResponse.status(),200);const universeDraft=(await universePreviewResponse.json()).data;
+  await universe.locator('[data-output]').filter({hasText:'stock:us:OLD'}).waitFor();assert.match(await universe.locator('[data-output]').innerText(),/delisted/);assert.equal((await listUniverses()).length,0);
+  for(const width of [375,390,1003,1440])for(const theme of ['light','dark','money']){
+   await page.setViewportSize({width,height:900});await page.evaluate(t=>document.documentElement.dataset.theme=t,theme);
+   await universe.locator('[data-confirm]').evaluate(n=>n.scrollIntoView({block:'center',behavior:'instant'}));
+   assert.ok(await universe.evaluate(n=>n.scrollWidth<=n.clientWidth+1),'universe preview fits');
+   assert.ok(await universe.locator('[data-confirm]').evaluate(n=>{const r=n.getBoundingClientRect(),hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&(hit===n||n.contains(hit));}),'confirmation is not covered');
+   await page.screenshot({path:path.join(dir,`universe-preview-${theme}-${width}.png`)});
+  }
+  page.once('dialog',d=>d.dismiss());await universe.locator('[data-confirm]').click();await universe.locator('[data-output]').filter({hasText:'已取消'}).waitFor();assert.equal((await listUniverses()).length,0);
+  page.once('dialog',d=>d.accept());const [universeSavedResponse]=await Promise.all([page.waitForResponse(r=>r.url().endsWith('/historical-universes/confirm')),universe.locator('[data-confirm]').click()]);assert.equal(universeSavedResponse.status(),201);const universeSaved=(await universeSavedResponse.json()).data;assert.equal(universeSaved.evidenceHash,universeEvidence.hash);assert.equal((await listUniverses()).length,1);
+  const universeCsrf=(await context.cookies()).find(c=>c.name==='mm_csrf')?.value;assert.ok(universeCsrf);
+  const universeInput=JSON.parse(universePreviewResponse.request().postData());
+  const universeRetry=await page.request.post(base+'/api/research/historical-universes/confirm',{headers:{'x-csrf-token':decodeURIComponent(universeCsrf),'If-Match':String(universeDraft.revision),'Idempotency-Key':universeInput.requestId},data:{input:universeInput,expiresAt:universeDraft.expiresAt,previewHash:universeDraft.preview.contentHash,previewToken:universeDraft.previewToken,acknowledge:true}});assert.equal(universeRetry.status(),201);assert.equal((await universeRetry.json()).data.id,universeSaved.id);assert.equal((await listUniverses()).length,1);
+  assert.deepEqual((await page.request.get(base+'/api/paper/ledger').then(r=>r.json())).data,universeLedger);
+  assert.equal((await page.request.post(base+'/api/research/historical-universes/preview',{data:universeInput})).status(),403);
+  const universeGuest=await browser.newContext();try{assert.ok([401,403].includes((await universeGuest.request.get(base+'/api/research/historical-universes?asOf=2026-01-03T00:00:00Z')).status()));}finally{await universeGuest.close();}
+  await page.setViewportSize({width:1440,height:900});
+
   const advanced=page.locator('[data-advanced-research]');await advanced.waitFor({state:'visible'});assert.equal(await advanced.locator(':scope > details').count(),7);
   const section=async title=>{await page.evaluate(title=>{const details=[...document.querySelectorAll('[data-advanced-research] details')];const target=details.find(item=>item.querySelector(':scope > summary')?.textContent===title);if(!target)throw new Error('missing advanced section: '+title);target.open=true;target.scrollIntoView({block:'center'});},title);return page.locator('[data-advanced-research] details').filter({hasText:title}).last();};
   await advanced.locator(':scope > summary').click();
