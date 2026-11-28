@@ -223,6 +223,7 @@ modules.research.push(
   fs.readFileSync(path.join(source, 'strategy-research-drift-records-workspace.js'), 'utf8'),
   fs.readFileSync(path.join(source, 'research-workflow-workspace.js'), 'utf8'),
   fs.readFileSync(path.join(source, 'historical-universe-workspace.js'), 'utf8'),
+  fs.readFileSync(path.join(source, 'saved-factor-workspace.js'), 'utf8'),
 );
 modules.charts.push(
   fs.readFileSync(path.join(source, 'restricted-strategy.js'), 'utf8'),

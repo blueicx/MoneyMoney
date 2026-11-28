@@ -27,6 +27,7 @@ export interface UniverseSnapshotForFactors {
 export interface CrossSectionGroup {
   quantile: number;
   count: number;
+  forwardReturnCount: number;
   averageForwardReturn: number | null;
 }
 
@@ -98,6 +99,13 @@ function zScores(values: readonly number[]): number[] {
 
 function hashes(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+}
+
+function finiteMean(values: readonly number[]): number {
+  const scale = values.reduce((maximum, value) => Math.max(maximum, Math.abs(value)), 0);
+  if (!scale) return 0;
+  const mean = values.reduce((sum, value) => sum + value / scale, 0) / values.length;
+  return Math.max(-1, Math.min(1, mean)) * scale;
 }
 
 function validateUniverse(universe: UniverseSnapshotForFactors): void {
@@ -188,7 +196,8 @@ export function analyzeCrossSection(input: {
     return {
       quantile: index + 1,
       count: slice.length,
-      averageForwardReturn: withReturns.length ? withReturns.reduce((sum, row) => sum + row.forwardReturn!, 0) / withReturns.length : null,
+      forwardReturnCount: withReturns.length,
+      averageForwardReturn: withReturns.length ? finiteMean(withReturns.map(row => row.forwardReturn!)) : null,
     };
   });
   const returnRows = rows.filter(row => row.forwardReturn !== null);

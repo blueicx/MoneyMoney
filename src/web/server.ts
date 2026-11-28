@@ -308,6 +308,7 @@ import { chartBookmarkLink, readChartBookmark } from '../features/chart-bookmark
 import { ResearchContextLedger, executeRecordedTrial } from '../features/research-context-ledger';
 import { HistoricalUniverseStore } from '../features/historical-universe';
 import { createHistoricalUniverseRouter } from './historical-universe-routes';
+import { previewSavedFactorCrossSection, previewSavedFactorRolling } from '../features/saved-factor-evidence';
 import { createInsightRouter } from './insight-routes';
 import type { WorkspaceSearchDocument } from '../features/workspace-search';
 import { REPORT_SEARCH_BYTES,scheduledReportSearchDocument } from '../features/scheduled-report-search-document';
@@ -875,7 +876,12 @@ app.use('/api/research/statistics',createResearchStatisticsRouter({
   },
 }));
 const historicalUniverseStore=new HistoricalUniverseStore(stateStore,id=>decisionIntelligenceStore.getEvidence(id),Date.now,crypto.createHmac('sha256',config.jwtSecret).update('historical-universe-confirmation:v1').digest());
-app.use('/api/research/historical-universes',createHistoricalUniverseRouter(historicalUniverseStore,verifyCsrfRequest));
+const savedFactorDependencies={universe:(id:string)=>historicalUniverseStore.read(id),evidence:(id:string)=>decisionIntelligenceStore.getEvidence(id)};
+app.use('/api/research/historical-universes',createHistoricalUniverseRouter(historicalUniverseStore,verifyCsrfRequest,{
+ references:()=>decisionIntelligenceStore.listEvidence('stocks').filter(row=>row.workspace==='research-lab'&&!row.instrument&&['factor-observations','factor-forward-returns'].includes(String(row.fields?.kind))).slice(0,200).map(row=>({id:row.id,hash:row.hash,kind:row.fields.kind,factorKey:row.fields.factorKey,factorUnit:row.fields.factorUnit,asOf:row.fields.asOf,periodFrom:row.fields.periodFrom,periodTo:row.fields.periodTo,source:row.source.name,verification:'checked-on-selection'})),
+ preview:input=>stateStore.transaction(()=>previewSavedFactorCrossSection(input,savedFactorDependencies)),
+ rolling:input=>stateStore.transaction(()=>previewSavedFactorRolling(input,savedFactorDependencies)),
+}));
 const recoveryJournalRoot=path.resolve(DATA_ROOT);
 const recoveryJournal=new OptionRecoveryJournal(relative=>{const target=path.resolve(recoveryJournalRoot,relative);if(target!==recoveryJournalRoot&&!target.startsWith(recoveryJournalRoot+path.sep))throw Error('恢复日志路径越界');return target;});
 app.use('/api',createInsightRouter({

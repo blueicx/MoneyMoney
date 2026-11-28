@@ -102,3 +102,12 @@ test('rolling rejects nonfinite or missing numeric fields instead of inventing r
   assert.throws(()=>runRollingFactorValidation({periods,trainPeriods:1,testPeriods:1,minSamples:3}),/因子|有限|数值|观测/);
  }
 });
+test('factor groups expose the actual forward-return sample count separately from factor coverage',()=>{
+ const u={...universe,members:universe.members.slice(0,3)};
+ const result=analyzeCrossSection({universe:u,quantiles:2,observations:u.members.map((m,i)=>observation(m.instrument,i+1,i===0?null:.2))});
+ assert.equal(result.groups.reduce((sum,g)=>sum+g.count,0),3);assert.equal(result.groups.reduce((sum,g)=>sum+g.forwardReturnCount,0),2);assert.equal(result.groups[0].forwardReturnCount,0);assert.equal(result.groups[0].averageForwardReturn,null);
+});
+test('valid large forward returns have finite group averages rather than overflowed output',()=>{
+ const u={...universe,members:universe.members.slice(0,3)};
+ const result=analyzeCrossSection({universe:u,quantiles:2,observations:u.members.map((m,i)=>observation(m.instrument,i+1,1e308))});assert.ok(result.groups.every(g=>g.averageForwardReturn===1e308));
+});
