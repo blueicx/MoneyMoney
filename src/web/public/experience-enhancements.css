@@ -494,6 +494,7 @@ html[data-mm-density="wide"] .workspace-main { padding-inline: clamp(18px,2vw,38
 [data-local-report-plans] [data-report-refs] input { width: auto; flex-shrink: 0; }
 [data-local-report-plans] :is([data-report-new], [data-report-preview])[hidden] { display: none; }
 #three-statement-model { min-width:0; overflow-wrap:anywhere; font-size:13px; line-height:1.6; }
+#research-statistics-audit { min-width:0; overflow-wrap:anywhere; }
 #three-statement-model h3 { font-size:15px; }
 #three-statement-model h4 { font-size:14px; }
 #three-statement-model p { margin:8px 0; }
