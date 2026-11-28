@@ -97,7 +97,9 @@ export interface ThreeStatementResult {
   scenarios:ScenarioResult[];
   status:'balanced'|'rejected';
   checks:{openingBalanced:boolean;allScenariosBalanced:boolean;cashTies:boolean;balanceTies:boolean};
+  workingCapitalBasis:{declaredPctRevenue:number;appliedPctRevenue:number;aggregateUsed:false;reason:string};
   model:'three-statement-linked-v1';
+  calculationVersion:'three-statement-sequential-growth:v2';
   executionEnabled:false;
   ordersCreated:0;
   modelCalls:0;
@@ -178,6 +180,7 @@ export class ThreeStatementModelService {
     const initialRevenue=num(incomeFields,'revenue'),cash=num(balanceFields,'cash'),receivables=num(balanceFields,'receivables'),inventory=num(balanceFields,'inventory'),payables=num(balanceFields,'payables'),ppe=num(balanceFields,'ppe'),debt=num(balanceFields,'debt'),equity=num(balanceFields,'equity');
     if([initialRevenue,cash,receivables,inventory,payables,ppe,debt,equity].some(value=>value<0))throw Error('起点报表数值不能为负；应使用单独标签记录特殊项目');
     const openingAssets=cash+receivables+inventory+ppe,openingLiabilities=payables+debt,openingDifference=openingAssets-openingLiabilities-equity;
+    if(![openingAssets,openingLiabilities,openingDifference].every(Number.isFinite))throw Error('起点报表合计溢出，必须使用可计算的有限金额');
     const openingBalanced=Math.abs(openingDifference)<=tolerance(openingAssets);
     const opening={incomeRevenue:initialRevenue,cash,assets:openingAssets,liabilities:openingLiabilities,equity,balanceDifference:openingDifference};
     const scenarioResults=assumptions.financingScenarios.map(scenario=>{
@@ -187,9 +190,10 @@ export class ThreeStatementModelService {
         return {id:scenario.id,label:scenario.label,status:'rejected' as const,incomeStatements:[],balanceSheets:[],cashFlows:[],checks};
       }
       let previousCash=cash,previousReceivables=receivables,previousInventory=inventory,previousPayables=payables,previousPpe=ppe,previousDebt=debt,previousEquity=equity;
+      let previousSegmentRevenue=Object.fromEntries(assumptions.segments.map(segment=>[segment.id,initialRevenue*(segment.initialRevenuePct/100)]));
       const incomeStatements:ModelYearBase[]=[],balanceSheets:BalanceYear[]=[],cashFlows:CashFlowYear[]=[];
       for(let index=0;index<years;index++){
-        const segmentRevenue=Object.fromEntries(assumptions.segments.map(segment=>[segment.id,initialRevenue*(segment.initialRevenuePct/100)*Math.pow(1+segment.growthPct[index]/100,index+1)]));
+        const segmentRevenue=Object.fromEntries(assumptions.segments.map(segment=>[segment.id,previousSegmentRevenue[segment.id]*(1+segment.growthPct[index]/100)]));
         const revenue=Object.values(segmentRevenue).reduce((sum,value)=>sum+value,0);
         const cogs=revenue*assumptions.cogsPctRevenue[index]/100,operatingExpenses=revenue*assumptions.operatingExpensePctRevenue[index]/100,depreciation=revenue*assumptions.depreciationPctRevenue[index]/100,capex=revenue*assumptions.capexPctRevenue[index]/100;
         const debtRepayment=assumptions.debtRepaymentByYear[index],debtIssuance=scenario.debtIssuanceByYear[index],debtEnd=previousDebt-debtRepayment+debtIssuance;
@@ -204,8 +208,8 @@ export class ThreeStatementModelService {
         const cashFlow={...income,workingCapitalChange,capex,debtRepayment,debtIssuance,equityIssuance,dividends,operatingCashFlow,investingCashFlow,financingCashFlow,netCashChange};
         const balance={...income,cash:cashEnd,receivables:newReceivables,inventory:newInventory,payables:newPayables,ppe:ppeEnd,debt:debtEnd,equity:equityEnd,assets,liabilitiesAndEquity,balanceDifference};
         const values=[...Object.values(income),...Object.values(cashFlow),...Object.values(balance),...Object.values(segmentRevenue)];
-        if(values.some(value=>typeof value==='number'&&!Number.isFinite(value))||debtEnd<0||equityEnd<0||cashEnd<0){
-          checks.push({year:index+1,id:'domain',passed:false,difference:null,reason:'模型出现非有限数值、负现金/债务/权益；拒绝发布该情景'});
+        if(values.some(value=>typeof value==='number'&&!Number.isFinite(value))||debtEnd<0||equityEnd<0||cashEnd<0||ppeEnd<0){
+          checks.push({year:index+1,id:'domain',passed:false,difference:null,reason:'模型出现非有限数值、负现金/债务/权益/固定资产（PPE）；拒绝发布该情景'});
           return {id:scenario.id,label:scenario.label,status:'rejected' as const,incomeStatements:[],balanceSheets:[],cashFlows:[],checks};
         }
         const balancePassed=Math.abs(balanceDifference)<=tolerance(assets),cashTiePassed=Math.abs((cashEnd-previousCash)-netCashChange)<=tolerance(cashEnd);
@@ -213,6 +217,7 @@ export class ThreeStatementModelService {
         checks.push({year:index+1,id:'cash-tie',passed:cashTiePassed,difference:(cashEnd-previousCash)-netCashChange,reason:cashTiePassed?'现金期末变动与现金流量表一致':'现金变动未通过勾稽'});
         incomeStatements.push(income);cashFlows.push(cashFlow);balanceSheets.push(balance);
         previousCash=cashEnd;previousReceivables=newReceivables;previousInventory=newInventory;previousPayables=newPayables;previousPpe=ppeEnd;previousDebt=debtEnd;previousEquity=equityEnd;
+        previousSegmentRevenue=segmentRevenue;
       }
       const balanced=checks.every(check=>check.passed);
       return {id:scenario.id,label:scenario.label,status:balanced?'balanced' as const:'rejected' as const,incomeStatements:balanced?incomeStatements:[],balanceSheets:balanced?balanceSheets:[],cashFlows:balanced?cashFlows:[],checks};
@@ -225,8 +230,9 @@ export class ThreeStatementModelService {
         {role:'balance',id:balanceEvidence.id,source:balanceEvidence.source.name,observedAt:balanceEvidence.observedAt,fetchedAt:balanceEvidence.fetchedAt},
       ],
       opening,scenarios:scenarioResults,status:allScenariosBalanced?'balanced':'rejected',
-      checks:{openingBalanced,allScenariosBalanced,cashTies:scenarioResults.every(scenario=>scenario.checks.filter(check=>check.id==='cash-tie').every(check=>check.passed)),balanceTies:scenarioResults.every(scenario=>scenario.checks.filter(check=>check.id==='balance-sheet').every(check=>check.passed))},
-      model:'three-statement-linked-v1',executionEnabled:false,ordersCreated:0,modelCalls:0,
+      workingCapitalBasis:{declaredPctRevenue:assumptions.workingCapitalPctRevenue,appliedPctRevenue:assumptions.receivablePctRevenue+assumptions.inventoryPctRevenue-assumptions.payablePctRevenue,aggregateUsed:false,reason:'营运资金按应收＋存货−应付明细比例推导；旧 workingCapitalPctRevenue 总比例保留兼容但不参与计算，不作为额外现金项目。'},
+      checks:{openingBalanced,allScenariosBalanced,cashTies:scenarioResults.every(scenario=>{const checks=scenario.checks.filter(check=>check.id==='cash-tie');return checks.length===years&&checks.every(check=>check.passed);}),balanceTies:scenarioResults.every(scenario=>{const checks=scenario.checks.filter(check=>check.id==='balance-sheet');return checks.length===years&&checks.every(check=>check.passed);})},
+      model:'three-statement-linked-v1',calculationVersion:'three-statement-sequential-growth:v2',executionEnabled:false,ordersCreated:0,modelCalls:0,
       reason:openingBalanced&&allScenariosBalanced?'服务端按固定报表证据和用户假设联动三表；所有情景通过现金勾稽和资产负债平衡，但仍是模型输出而非事实预测':'存在起点或情景勾稽失败；失败情景不输出完整三表，不以局部结果冒充完整模型',
     };
     return {...base,contentHash:digest(base)};
