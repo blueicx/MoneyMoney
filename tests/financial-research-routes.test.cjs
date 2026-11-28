@@ -52,11 +52,18 @@ test('financial research API enforces admin, CSRF, write keys and same-instrumen
   const missing=await fetch(baseUrl+'/search?instrument=stock:us:MU&q=tariffs',{headers:admin});assert.equal((await missing.json()).dataStatus,'empty');
   const sections=await (await fetch(baseUrl+'/'+current.id+'/sections',{headers:admin})).json();const risk=sections.data.find(row=>row.sectionKey==='item-1a-risk-factors');assert.ok(risk);
   const annotationUrl=baseUrl+'/'+current.id+'/annotations';
-  assert.equal((await fetch(annotationUrl,{method:'POST',headers:{...admin,'x-csrf-token':'fixture-csrf','idempotency-key':'annotation-request-0001'},body:JSON.stringify({sectionKey:risk.sectionKey,startParagraph:risk.endParagraph,endParagraph:risk.endParagraph,body:'Check supplier evidence.',expectedVersion:0})})).status,400);
+  assert.equal((await fetch(annotationUrl+'/preview',{method:'POST',headers:{...admin,'x-csrf-token':'fixture-csrf','idempotency-key':'annotation-request-0001'},body:JSON.stringify({sectionKey:risk.sectionKey,startParagraph:risk.endParagraph,endParagraph:risk.endParagraph,body:'Check supplier evidence.',expectedVersion:0})})).status,400);
   const annotationHeaders={...admin,'x-csrf-token':'fixture-csrf','idempotency-key':'annotation-request-0001','if-match':'"0"'};
   const annotationBody=JSON.stringify({sectionKey:risk.sectionKey,startParagraph:risk.endParagraph,endParagraph:risk.endParagraph,body:'Check supplier evidence.',expectedVersion:0});
-  const first=await fetch(annotationUrl,{method:'POST',headers:annotationHeaders,body:annotationBody});assert.equal(first.status,201);const firstBody=await first.json();assert.equal(firstBody.data.revision,1);
-  const repeated=await fetch(annotationUrl,{method:'POST',headers:annotationHeaders,body:annotationBody});assert.equal(repeated.status,201);assert.equal((await repeated.json()).data.revision,1);
+  assert.equal((await fetch(annotationUrl,{method:'POST',headers:annotationHeaders,body:annotationBody})).status,428,'old direct append requires a fresh explicit preview');
+  const draftResponse=await fetch(annotationUrl+'/preview',{method:'POST',headers:annotationHeaders,body:annotationBody});assert.equal(draftResponse.status,200);
+  const draft=(await draftResponse.json()).data;
+  assert.equal((await (await fetch(annotationUrl,{headers:admin})).json()).data.length,0,'preview does not append');
+  const command={...JSON.parse(annotationBody),expiresAt:draft.expiresAt,previewHash:draft.preview.contentHash,previewToken:draft.previewToken,acknowledge:true};
+  assert.equal((await fetch(annotationUrl+'/confirm',{method:'POST',headers:annotationHeaders,body:JSON.stringify({...command,acknowledge:false})})).status,400);
+  assert.equal((await fetch(annotationUrl+'/confirm',{method:'POST',headers:annotationHeaders,body:JSON.stringify({...command,body:'changed'})})).status,400);
+  const first=await fetch(annotationUrl+'/confirm',{method:'POST',headers:annotationHeaders,body:JSON.stringify(command)});assert.equal(first.status,201);const firstBody=await first.json();assert.equal(firstBody.data.revision,1);
+  const repeated=await fetch(annotationUrl+'/confirm',{method:'POST',headers:annotationHeaders,body:JSON.stringify(command)});assert.equal(repeated.status,201);assert.equal((await repeated.json()).data.revision,1);
   const history=await (await fetch(annotationUrl,{headers:admin})).json();assert.equal(history.data.length,1);assert.equal(history.instrument,'stock:us:AAPL');assert.match(history.data[0].citation,/p\d+$/);
  }finally{await new Promise(resolve=>server.close(resolve));store.close();}
 });

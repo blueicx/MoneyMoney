@@ -551,6 +551,9 @@ export class FinancialTextIndex {
       );
       CREATE INDEX IF NOT EXISTS financial_text_annotation_version
         ON financial_text_annotations(document_id, revision);
+      CREATE TABLE IF NOT EXISTS audit_log (
+        id TEXT PRIMARY KEY, chat_id TEXT, action TEXT NOT NULL, detail TEXT NOT NULL, at TEXT NOT NULL
+      );
     `);
   }
 
@@ -631,15 +634,15 @@ export class FinancialTextIndex {
       ORDER BY published_at DESC,id LIMIT 100`).all(instrument, timestamp(asOf)) as FilingTextDocument[];
   }
 
-  sections(documentId: string): FilingTextSection[] {
+  sections(documentId: string, options: { readOnly?: boolean } = {}): FilingTextSection[] {
     const document = this.document(documentId);
     if (!document) throw new Error('未找到已索引财报');
-    this.ensureSections(document);
+    if (!options.readOnly) this.ensureSections(document);
     const rows = this.db.prepare(`SELECT document_id AS documentId,section_key AS sectionKey,
       heading,ordinal,start_paragraph AS startParagraph,end_paragraph AS endParagraph,
       content_hash AS contentHash
-      FROM financial_text_sections WHERE document_id=? ORDER BY ordinal`)
-      .all(document.id) as Array<Omit<FilingTextSection,
+      FROM financial_text_sections WHERE document_id=? AND parser_version=? ORDER BY ordinal`)
+      .all(document.id, SECTION_PARSER_VERSION) as Array<Omit<FilingTextSection,
       'instrument' | 'accession' | 'paragraphCount' | 'citation' | 'citationHash'>>;
     return rows.map(row => ({
       ...row,
@@ -824,6 +827,81 @@ export class FinancialTextIndex {
       citation,citation_hash AS citationHash
       FROM financial_text_annotations WHERE document_id=? ORDER BY revision,id`)
       .all(document.id) as FilingAnnotation[];
+  }
+
+  /** A bounded draft only: no annotation, audit, parser rebuild or source request. */
+  previewAnnotation(input: Omit<FilingAnnotationInput, 'createdAt'>) {
+    const document = this.document(input.documentId);
+    if (!document) throw new Error('未找到已索引财报');
+    const sectionKey = safeControlText(input.sectionKey, '章节', 160);
+    const section = this.sections(document.id, { readOnly: true }).find(row => row.sectionKey === sectionKey);
+    if (!section) throw new Error('所选章节证据缺失或解析版本不符，请先手动重新索引');
+    const startParagraph = input.startParagraph, endParagraph = input.endParagraph;
+    if (!Number.isSafeInteger(startParagraph) || !Number.isSafeInteger(endParagraph)
+      || startParagraph < section.startParagraph || endParagraph > section.endParagraph
+      || startParagraph > endParagraph || endParagraph - startParagraph >= 80) {
+      throw new Error('批注段落范围无效或超过 80 段预览预算');
+    }
+    const body = safeControlText(input.body, '批注', 4000), author = safeControlText(input.author, '批注者', 120);
+    const idempotencyKey = String(input.idempotencyKey || '').trim();
+    if (!/^[A-Za-z0-9._:-]{8,128}$/.test(idempotencyKey)) throw new Error('幂等键格式无效');
+    const expectedVersion = input.expectedVersion;
+    const current = this.db.prepare('SELECT MAX(revision) AS revision FROM financial_text_annotations WHERE document_id=?')
+      .get(document.id) as { revision: number | null };
+    if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 0 || expectedVersion !== (current.revision || 0)) {
+      throw new Error('批注版本冲突，请重新预览');
+    }
+    const rows = this.paragraphRows(document.id, section.startParagraph, section.endParagraph);
+    if (rows.length !== section.paragraphCount || rows.some((row, index) => row.paragraph !== section.startParagraph + index)
+      || sha256(rows.map(row => normalizedParagraph(row.text)).join('\n')) !== section.contentHash) {
+      throw new Error('所选章节内容与保存 Hash 不一致');
+    }
+    const selected = rows.filter(row => row.paragraph >= startParagraph && row.paragraph <= endParagraph);
+    const text = selected.map(row => row.text).join('\n\n');
+    if (text.length > 20_000) throw new Error('原文预览超过 20,000 字，请缩小段落范围');
+    const citation = citationFor(document, sectionKey, startParagraph)
+      .replace(`p${startParagraph}`, startParagraph === endParagraph ? `p${startParagraph}` : `p${startParagraph}-${endParagraph}`);
+    const value = {
+      schemaVersion: 1 as const,
+      input: { documentId: document.id, sectionKey, startParagraph, endParagraph, body, author, expectedVersion, idempotencyKey },
+      source: { instrument: document.instrument, accession: document.accession, sourceUrl: document.sourceUrl,
+        publishedAt: document.publishedAt, retrievedAt: document.retrievedAt, publicationPrecision: document.publicationPrecision },
+      documentHash: document.contentHash, sectionHash: section.contentHash, selectedHash: sha256(JSON.stringify(selected)),
+      citation, citationHash: sectionCitationHash(citation), text,
+      scope: '已保存的规范化段落；文件 Hash 为原索引声明，不重新认证来源或还原原始 HTML',
+    };
+    return { ...value, contentHash: sha256(JSON.stringify(value)) };
+  }
+
+  confirmedAnnotation(input: Omit<FilingAnnotationInput, 'createdAt'>, previewHash: string, requestHash: string): FilingAnnotation | null {
+    if (!/^[a-f0-9]{64}$/.test(previewHash) || !/^[a-f0-9]{64}$/.test(requestHash)) throw new Error('批注确认 Hash 无效');
+    const previous = this.annotations(input.documentId).find(row => row.idempotencyKey === input.idempotencyKey);
+    if (!previous) return null;
+    const audit = this.db.prepare('SELECT detail FROM audit_log WHERE id=?').get('research-filing-annotation:' + previous.id) as { detail: string } | undefined;
+    let detail: Record<string, unknown> = {};
+    try { detail = JSON.parse(audit?.detail || '{}'); } catch { throw new Error('批注确认审计不可核验'); }
+    if (detail.previewHash !== previewHash || detail.requestHash !== requestHash || detail.annotationHash !== sha256(JSON.stringify(previous))
+      || previous.sectionKey !== input.sectionKey || previous.startParagraph !== input.startParagraph || previous.endParagraph !== input.endParagraph
+      || previous.body !== input.body || previous.author !== input.author || previous.revision !== input.expectedVersion + 1) {
+      throw new Error('幂等键已用于不同批注或缺少可核验确认凭据');
+    }
+    return previous;
+  }
+
+  confirmAnnotation(input: Omit<FilingAnnotationInput, 'createdAt'>, previewHash: string, requestHash: string): FilingAnnotation {
+    return this.db.transaction(() => {
+      const previous = this.confirmedAnnotation(input, previewHash, requestHash);
+      if (previous) return previous;
+      const preview = this.previewAnnotation(input);
+      if (preview.contentHash !== previewHash) throw new Error('批注或引用已变化，请重新预览');
+      const annotation = this.annotate(preview.input);
+      this.db.prepare('INSERT INTO audit_log(id,chat_id,action,detail,at) VALUES (?,NULL,?,?,?)').run(
+        'research-filing-annotation:' + annotation.id, 'research-filing-annotation-confirmed',
+        JSON.stringify({ schemaVersion: 1, annotationId: annotation.id, market: 'stocks', instrument: preview.source.instrument,
+          actor: annotation.author, previewHash, requestHash, annotationHash: sha256(JSON.stringify(annotation)) }), annotation.createdAt,
+      );
+      return annotation;
+    }).immediate();
   }
 
   annotate(input: FilingAnnotationInput): FilingAnnotation {

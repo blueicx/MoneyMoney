@@ -6,6 +6,7 @@ const { spawn } = require('node:child_process');
 const { chromium } = require('playwright');
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'mm-professional-smoke-'));
 process.env.MONEYMONEY_DATA_DIR=data;
+process.env.NETWORK='mainnet';
 const { FinancialTextIndex } = require('../dist/storage/financial-text-index');
 const { dataLakeCatalog } = require('../dist/storage/data-lake');
 dataLakeCatalog.registerInstrument({type:'stock',venue:'us',symbol:'AAPL',title:'Isolated identity fixture'});
@@ -45,9 +46,9 @@ index.close();
 const isolatedEnvironment = {OPENROUTER_API_KEY:'',GROQ_API_KEY:'',DISCORD_WEBHOOK_URL:'',LARK_WEBHOOK_URL:'',LARK_WEBHOOK_SECRET:'',MONEYMONEY_WEBHOOK_URL:'',MONEYMONEY_WEBHOOK_SECRET:''};
 Object.assign(process.env, isolatedEnvironment);
 const base='http://127.0.0.1:3196';
-const child=spawn(process.execPath,['dist/web/server.js'],{cwd:path.join(__dirname,'..'),env:{...process.env,MONEYMONEY_DATA_DIR:data,APP_HOST:'127.0.0.1',APP_PORT:'3196',MONEYMONEY_LOGIN_USER:'smoke-owner',MONEYMONEY_LOGIN_PASS:'isolated-smoke-password',MONEYMONEY_JWT_SECRET:'isolated-professional-smoke-secret-1234567890',TELEGRAM_NETWORK_ENABLED:'false',TELEGRAM_POLLING_ENABLED:'false',TELEGRAM_BOT_TOKEN:'',TELEGRAM_CHAT_ID:'',TELEGRAM_ALLOWED_CHAT_IDS:'',TELEGRAM_ADMIN_CHAT_IDS:'',WECOM_WEBHOOK_URL:'',BARK_DEVICE_KEY:'',MONEYMONEY_DISCORD_WEBHOOK_URL:'',MONEYMONEY_LARK_WEBHOOK_URL:'',MONEYMONEY_JSON_WEBHOOK_URL:'',AI_PAPER_TRADING_ENABLED:'false',PRIVATE_KEY:'',API_KEY:''},stdio:'ignore'});
+const child=spawn(process.execPath,['--require',path.resolve(__dirname,'../tests/helpers/offline-drill-guard.cjs'),path.resolve(__dirname,'../dist/web/server.js')],{cwd:data,env:{...process.env,MONEYMONEY_DATA_DIR:data,APP_HOST:'127.0.0.1',APP_PORT:'3196',MONEYMONEY_LOGIN_USER:'smoke-owner',MONEYMONEY_LOGIN_PASS:'isolated-smoke-password',MONEYMONEY_JWT_SECRET:'isolated-professional-smoke-secret-1234567890',TELEGRAM_NETWORK_ENABLED:'false',TELEGRAM_POLLING_ENABLED:'false',TELEGRAM_BOT_TOKEN:'',TELEGRAM_CHAT_ID:'',TELEGRAM_ALLOWED_CHAT_IDS:'',TELEGRAM_ADMIN_CHAT_IDS:'',WECOM_WEBHOOK_URL:'',BARK_DEVICE_KEY:'',MONEYMONEY_DISCORD_WEBHOOK_URL:'',MONEYMONEY_LARK_WEBHOOK_URL:'',MONEYMONEY_JSON_WEBHOOK_URL:'',AI_PAPER_TRADING_ENABLED:'false',PRIVATE_KEY:'',API_KEY:''},stdio:'ignore'});
 async function main(){
-  let browser;
+  let browser,auditReader;
   try{
     for(let i=0;i<80;i++){try{if((await fetch(base+'/api/health/live')).ok)break;}catch{}await new Promise(resolve=>setTimeout(resolve,250));}
     browser=await chromium.launch({headless:true,channel:process.env.MONEYMONEY_SMOKE_BROWSER||'chrome'});
@@ -62,6 +63,31 @@ async function main(){
     await page.waitForFunction(()=>document.querySelector('[data-filing-results]')?.textContent.includes('Isolated browser fixture'));
     assert.ok((await panel.innerText()).includes('HTML 无可靠页码'));
     assert.equal(await panel.locator('a').getAttribute('rel'),'noopener noreferrer');
+    auditReader=new (require('../dist/storage/sqlite-state').SQLiteStateStore)(fixtureState.health.databasePath);
+    const unchangedRunners=JSON.stringify(auditReader.get('ai-paper-runners'));
+    await panel.locator('[data-filing-version-desk] > summary').click();
+    await panel.locator('[data-filing-list]').click();
+    await panel.locator('[data-filing-annotation-section] option').first().waitFor({state:'attached'});
+    await panel.locator('[data-filing-annotation-body]').fill('Isolated review <img src=x onerror=alert(1)>; no real financial assertion.');
+    await panel.locator('[data-filing-annotation-save]').click();
+    const annotationPreview=panel.locator('[data-filing-annotation-preview]');await annotationPreview.waitFor({state:'visible'});
+    assert.equal(await annotationPreview.locator('img').count(),0);
+    const documentId=await panel.locator('[data-filing-annotation-doc]').inputValue();
+    const annotationsUrl=base+'/api/research/filings/'+documentId+'/annotations';
+    const annotationCount=async()=>((await (await page.request.get(annotationsUrl)).json()).data).length;
+    assert.equal(await annotationCount(),0);
+    for(const theme of ['light','dark','money'])for(const width of [375,390,1003,1440]){
+      await page.setViewportSize({width,height:844});await page.evaluate(theme=>document.documentElement.setAttribute('data-theme',theme),theme);
+      const confirmButton=annotationPreview.locator('[data-filing-annotation-confirm]');await confirmButton.scrollIntoViewIfNeeded();await confirmButton.focus();
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'annotation preview does not overflow');
+      if(width===390)await page.screenshot({path:path.join(data,'annotation-preview-'+theme+'-390.png')});
+    }
+    page.once('dialog',dialog=>dialog.dismiss());await annotationPreview.locator('[data-filing-annotation-confirm]').click();assert.equal(await annotationCount(),0);
+    page.once('dialog',dialog=>dialog.accept());await annotationPreview.locator('[data-filing-annotation-confirm]').click();
+    await page.waitForFunction(()=>document.querySelector('[data-filing-annotations]')?.textContent.includes('批注版本 1'));
+    assert.equal(await annotationCount(),1);assert.equal(JSON.stringify(auditReader.get('ai-paper-runners')),unchangedRunners);
+    const annotationAudits=auditReader.listAudits().filter(row=>row.action==='research-filing-annotation-confirmed');assert.equal(annotationAudits.length,1);
+    assert.equal((await page.request.post(annotationsUrl+'/preview',{data:{}})).status(),403,'preview requires CSRF');
     const themes=[];
     for(const theme of ['light','dark','money']){
       const style=await page.evaluate(async theme=>{if(theme==='light')document.documentElement.removeAttribute('data-theme');else document.documentElement.setAttribute('data-theme',theme);await new Promise(resolve=>setTimeout(resolve,200));const b=getComputedStyle(document.querySelector('[data-filing-list]'));return {color:b.color,background:b.backgroundColor,radius:b.borderRadius};},theme);
@@ -186,6 +212,6 @@ async function main(){
     assert.equal(await guest.evaluate(()=>fetch('/api/research/shared-capital',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({ids:['a','b']})}).then(r=>r.status)),403);
     assert.deepEqual(errors,[]);
     console.log(JSON.stringify({ok:true,fixtureOnly:true,themes,privateStatus,dataDirectory:data}));
-  }finally{if(browser)await browser.close();child.kill();}
+  }finally{if(browser)await browser.close();auditReader?.close();child.kill();}
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

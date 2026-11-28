@@ -43,7 +43,7 @@ export interface AuditTimeline {
 
 function classify(action: string): AuditCategory {
   if (/^(guest_session|login|logout|session|auth|research-collaboration-(?:login|logout|account-))/i.test(action)) return 'auth';
-  if (/^research-(?:project|collaboration)/i.test(action)) return 'research';
+  if (/^research-(?:project|collaboration|filing)/i.test(action)) return 'research';
   if (/(recovery|restore)/i.test(action)) return 'recovery';
   if (/(import|ledger)|^simulation-(?:reservation|replay|rebalance)/i.test(action)) return 'ledger';
   if (/rollback/i.test(action)) return 'recovery';

@@ -127,15 +127,19 @@
       void loadAnnotationSections();
     }
     async function loadAnnotationSections(){
+      invalidateAnnotation();
       const select=panel.querySelector('[data-filing-annotation-doc]'),sectionSelect=panel.querySelector('[data-filing-annotation-section]'),button=panel.querySelector('[data-filing-annotation-save]');
+      const documentId=select.value,generation=++sectionEpoch;
       sectionSelect.innerHTML='';button.disabled=true;if(!select.value)return;
       try{
         const body=await request('/api/research/filings/'+encodeURIComponent(select.value)+'/sections');
+        if(generation!==sectionEpoch||select.value!==documentId)return;
         sectionSelect.innerHTML=body.data.map(row=>'<option value="'+esc(row.sectionKey)+'" data-start="'+row.startParagraph+'" data-end="'+row.endParagraph+'">'+esc(row.heading+' · '+row.startParagraph+'–'+row.endParagraph)+'</option>').join('');
         sectionSelect.disabled=!body.data.length;button.disabled=!body.data.length;updateSectionRange();
-      }catch(error){if(error.name!=='AbortError')sectionSelect.innerHTML='<option value="">章节载入失败</option>';}
+      }catch(error){if(error.name!=='AbortError'&&generation===sectionEpoch&&select.value===documentId)sectionSelect.innerHTML='<option value="">章节载入失败</option>';}
     }
     function updateSectionRange(){
+      invalidateAnnotation();
       const section=panel.querySelector('[data-filing-annotation-section]').selectedOptions[0],start=panel.querySelector('[data-filing-annotation-start]'),end=panel.querySelector('[data-filing-annotation-end]');
       if(!section)return;start.min=start.value=section.dataset.start;end.min=end.value=section.dataset.end;
     }
@@ -170,17 +174,44 @@
     };
     panel.querySelector('[data-filing-annotation-doc]').onchange=()=>void loadAnnotationSections();
     panel.querySelector('[data-filing-annotation-section]').onchange=updateSectionRange;
+    let pendingAnnotation=null,annotationEpoch=0,sectionEpoch=0;
+    const previewHost=document.createElement('article');previewHost.dataset.filingAnnotationPreview='';previewHost.hidden=true;
+    panel.querySelector('[data-filing-annotations]').before(previewHost);
+    function invalidateAnnotation(){annotationEpoch++;pendingAnnotation=null;previewHost.hidden=true;previewHost.replaceChildren();}
+    for(const field of panel.querySelectorAll('[data-filing-annotation-doc],[data-filing-annotation-section],[data-filing-annotation-start],[data-filing-annotation-end],[data-filing-annotation-body]')){
+      field.addEventListener('input',invalidateAnnotation);field.addEventListener('change',invalidateAnnotation);
+    }
+    panel.querySelector('[data-filing-annotation-save]').textContent='预览批注';
     panel.querySelector('[data-filing-annotation-save]').onclick=async event=>{
       const documentId=panel.querySelector('[data-filing-annotation-doc]').value,section=panel.querySelector('[data-filing-annotation-section]').selectedOptions[0],body=panel.querySelector('[data-filing-annotation-body]').value.trim();
       if(!documentId||!section||!body){status.textContent='请选择文件、章节并填写批注。';return;}
+      invalidateAnnotation();const generation=annotationEpoch;
+      const input={sectionKey:section.value,startParagraph:Number(panel.querySelector('[data-filing-annotation-start]').value),endParagraph:Number(panel.querySelector('[data-filing-annotation-end]').value),body};
       event.target.disabled=true;
       try{
         const history=await request('/api/research/filings/'+encodeURIComponent(documentId)+'/annotations');
+        if(generation!==annotationEpoch)return;
         const version=Math.max(0,...history.data.map(row=>Number(row.revision)||0));
-        const saved=await request('/api/research/filings/'+encodeURIComponent(documentId)+'/annotations',{method:'POST',headers:{'If-Match':'"'+version+'"','Idempotency-Key':writeKey('filing-annotation')},body:JSON.stringify({sectionKey:section.value,startParagraph:Number(panel.querySelector('[data-filing-annotation-start]').value),endParagraph:Number(panel.querySelector('[data-filing-annotation-end]').value),body,expectedVersion:version})});
-        panel.querySelector('[data-filing-annotations]').innerHTML='<p>已追加批注版本 '+esc(saved.data.revision)+' · '+esc(saved.data.citation)+'</p><p>定位 Hash '+esc(saved.data.citationHash)+'</p>';
-        panel.querySelector('[data-filing-annotation-body]').value='';
-      }catch(error){errorMessage(error);}finally{event.target.disabled=false;}
+        const key=writeKey('filing-annotation'),payload={...input,expectedVersion:version};
+        const draft=await request('/api/research/filings/'+encodeURIComponent(documentId)+'/annotations/preview',{method:'POST',headers:{'If-Match':'"'+version+'"','Idempotency-Key':key},body:JSON.stringify(payload)});
+        if(generation!==annotationEpoch)return;
+        pendingAnnotation={documentId,payload,key,version,proof:draft.data};
+        previewHost.hidden=false;
+        previewHost.innerHTML='<h4>批注预览 · 尚未保存</h4><p>当前版本 '+esc(version)+' · '+esc(draft.data.preview.citation)+'</p><pre>'+esc(draft.data.preview.text)+'</pre><p>拟保存批注</p><pre>'+esc(draft.data.preview.input.body)+'</pre><p>预览 Hash '+esc(draft.data.preview.contentHash)+'</p><button type="button" data-filing-annotation-confirm>确认追加批注</button>';
+        previewHost.querySelector('[data-filing-annotation-confirm]').onclick=async confirmEvent=>{
+          const pending=pendingAnnotation;if(!pending||!window.confirm('确认按此原文引用和版本追加批注？不会修改 SEC 原文。'))return;
+          const button=confirmEvent.target;button.disabled=true;
+          try{
+            const proof=pending.proof;
+            const saved=await request('/api/research/filings/'+encodeURIComponent(pending.documentId)+'/annotations/confirm',{method:'POST',headers:{'If-Match':'"'+pending.version+'"','Idempotency-Key':pending.key},body:JSON.stringify({...pending.payload,expiresAt:proof.expiresAt,previewHash:proof.preview.contentHash,previewToken:proof.previewToken,acknowledge:true})});
+            if(pendingAnnotation!==pending)return;
+            invalidateAnnotation();
+            panel.querySelector('[data-filing-annotations]').innerHTML='<p>已追加批注版本 '+esc(saved.data.revision)+' · '+esc(saved.data.citation)+'</p><p>定位 Hash '+esc(saved.data.citationHash)+'</p>';
+            panel.querySelector('[data-filing-annotation-body]').value='';status.textContent='批注与审计已保存。';
+          }catch(error){errorMessage(error);}finally{if(pendingAnnotation===pending)button.disabled=false;}
+        };
+        status.textContent='请核对原文与批注后明确确认；预览未保存。';
+      }catch(error){if(generation===annotationEpoch)errorMessage(error);}finally{event.target.disabled=false;}
     };
   }
   function init() {

@@ -32,6 +32,21 @@ const output=fs.mkdtempSync(path.join(os.tmpdir(),'mm-research-form-layout-'));
    }
    if(width===390)await page.screenshot({path:path.join(output,`statistics-${theme}-390.png`)});
   }
+  await page.evaluate(()=>{const shell=document.getElementById('market-workspace-shell');shell.dataset.workspace='fundamentals';shell.dataset.instrument='stock:us:AAPL';shell.innerHTML='<section data-workspace-id="fundamentals"><div class="collapse-body"></div></section>';});
+  await page.addStyleTag({content:'#market-workspace-shell{display:block;width:calc(100% - 60px);max-width:1100px;margin:16px auto}'});
+  await page.addScriptTag({content:fs.readFileSync(path.join(source,'professional-research.js'),'utf8')});
+  await page.locator('[data-filing-version-desk]').evaluate(node=>{node.open=true;});
+  for(const theme of ['light','dark','money'])for(const width of [375,390,1003,1440]){
+   await page.setViewportSize({width,height:844});await page.evaluate(theme=>document.documentElement.setAttribute('data-theme',theme),theme);
+   const readable=await page.locator('#financial-text-research').evaluate(panel=>{
+    const labels=[...panel.querySelectorAll('.compact-controls > label')];
+    return labels.length>0&&labels.every(label=>{const text=[...label.childNodes].find(n=>n.nodeType===Node.TEXT_NODE&&n.textContent.trim());const range=document.createRange();range.selectNode(text);return label.querySelector('input,select').getBoundingClientRect().top>=range.getBoundingClientRect().bottom-1;});
+   });
+   assert.equal(readable,true,`${theme}/${width}: filing labels sit above their controls`);
+   const textarea=await page.locator('[data-filing-annotation-body]').evaluate(node=>({width:node.getBoundingClientRect().width,parent:node.parentElement.getBoundingClientRect().width}));
+   assert.ok(textarea.width>=textarea.parent-2,`${theme}/${width}: annotation text uses its available width`);
+   if(width===390)await page.screenshot({path:path.join(output,`filing-${theme}-390.png`)});
+  }
   fs.writeFileSync(path.join(output,'layout.json'),JSON.stringify(results,null,2));
   console.log('Research form layout passed: three themes, four widths, real statistics form, offline. Artifacts: '+output);
  }finally{await browser.close();}

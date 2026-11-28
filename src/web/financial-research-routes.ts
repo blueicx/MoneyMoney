@@ -1,4 +1,6 @@
 import express from 'express';
+import { randomBytes } from 'node:crypto';
+import { FilingAnnotationConfirmation } from '../features/filing-annotation-confirmation';
 import {
   FinancialTextIndex,
   filingHtmlText,
@@ -95,8 +97,10 @@ export function createFinancialResearchRouter(deps: {
   index: () => FinancialTextIndex;
   load?: typeof loadOfficialFilingText;
   csrfValid: (req: express.Request) => boolean;
+  annotationKey?: Buffer;
 }) {
   const router = express.Router();
+  const annotationConfirmation = new FilingAnnotationConfirmation(deps.index, deps.annotationKey || randomBytes(32));
   router.use((req, res, next) => {
     res.setHeader('Cache-Control', 'private, no-store');
     if ((req as any).user?.role !== 'admin') {
@@ -225,22 +229,28 @@ export function createFinancialResearchRouter(deps: {
       fail(res, error, '批注读取失败');
     }
   });
-  router.post('/:id/annotations', (req, res) => {
+  function annotationInput(req: express.Request) {
+    const user = (req as any).user || {};
+    return { documentId: String(req.params.id), sectionKey: String(req.body.sectionKey || '').trim(),
+      startParagraph: Number(req.body.startParagraph), endParagraph: Number(req.body.endParagraph),
+      body: String(req.body.body || '').trim(), author: String(user.username || user.user || user.name || 'admin').trim().slice(0,120),
+      expectedVersion: expectedVersion(req,req.body || {}), idempotencyKey: idempotencyKey(req) };
+  }
+  router.post('/:id/annotations', (_req, res) => {
+    res.status(428).json({ success: false, reason: '请先预览批注，再明确确认保存' });
+  });
+  router.post('/:id/annotations/preview', (req, res) => {
     try {
       requestFields(req.body || {}, ['sectionKey', 'startParagraph', 'endParagraph', 'body', 'expectedVersion']);
-      const key = idempotencyKey(req);
-      const version = expectedVersion(req, req.body || {});
-      const user = (req as any).user || {};
-      const author = String(user.username || user.user || user.name || 'admin').slice(0, 120);
-      const data = deps.index().annotate({
-        documentId: String(req.params.id),
-        sectionKey: String(req.body.sectionKey || ''),
-        startParagraph: Number(req.body.startParagraph),
-        endParagraph: Number(req.body.endParagraph),
-        body: String(req.body.body || ''),
-        author,
-        expectedVersion: version,
-        idempotencyKey: key,
+      const data = annotationConfirmation.preview(annotationInput(req));
+      res.json(envelope(data.preview.source.instrument,data,'historical','只读预览，尚未保存批注',[data.preview.citation]));
+    } catch (error) { fail(res,error,'批注预览失败'); }
+  });
+  router.post('/:id/annotations/confirm', (req, res) => {
+    try {
+      requestFields(req.body || {}, ['sectionKey','startParagraph','endParagraph','body','expectedVersion','expiresAt','previewHash','previewToken','acknowledge']);
+      const data = annotationConfirmation.confirm(annotationInput(req), {
+        expiresAt: req.body.expiresAt, previewHash: req.body.previewHash, previewToken: req.body.previewToken, acknowledge: req.body.acknowledge,
       });
       const document = deps.index().document(data.documentId)!;
       res.status(201).json(envelope(

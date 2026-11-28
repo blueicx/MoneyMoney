@@ -1072,6 +1072,7 @@ let financialTextIndex: FinancialTextIndex | null = null;
 app.use('/api/research/filings', createFinancialResearchRouter({
   index: () => financialTextIndex || (financialTextIndex = new FinancialTextIndex(stateStore.health.databasePath)),
   csrfValid: verifyCsrfRequest,
+  annotationKey: crypto.createHmac('sha256',config.jwtSecret).update('filing-annotation-confirmation:v1').digest(),
 }));
 const companyIndustryGraphStore = new CompanyIndustryGraphStore(stateStore);
 app.use('/api/research/company-graph', createCompanyIndustryGraphRouter(companyIndustryGraphStore,{adminOnly,csrfValid:verifyCsrfRequest}));

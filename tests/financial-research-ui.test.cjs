@@ -84,6 +84,7 @@ test('annotation confirmation sends If-Match, a one-time write key and the confi
       {id:'base',form:'10-K',accession:'BASE',publishedAt:'2024-01-01T00:00:00Z',retrievedAt:'2024-01-02T00:00:00Z',contentHash:'a'.repeat(64),sourceUrl:'https://www.sec.gov/base.htm'},
       {id:'current',form:'10-K',accession:'CURRENT',publishedAt:'2025-01-01T00:00:00Z',retrievedAt:'2025-01-02T00:00:00Z',contentHash:'b'.repeat(64),sourceUrl:'https://www.sec.gov/current.htm'},
     ]})};
+    if(String(url).endsWith('/annotations/preview'))return {ok:true,json:async()=>({success:true,data:{expiresAt:Date.now()+300000,previewToken:'d'.repeat(64),preview:{contentHash:'e'.repeat(64),citation:'fixed:p4',text:'Saved <original> source',input:{body:'Check <supplier> evidence'}}}})};
     return {ok:true,json:async()=>({success:true,data:{revision:3,citation:'record:item-1a-risk-factors:p4-p4',citationHash:'c'.repeat(64)}})};
   };
   try{
@@ -98,7 +99,14 @@ test('annotation confirmation sends If-Match, a one-time write key and the confi
     assert.ok(panel.querySelector('[data-filing-annotation-section]').selectedOptions[0]);
     panel.querySelector('[data-filing-annotation-body]').value='Check <supplier> evidence';
     await panel.querySelector('[data-filing-annotation-save]').onclick({target:panel.querySelector('[data-filing-annotation-save]')});
-    const write=calls.find(call=>call.options.method==='POST');
+    assert.equal(calls.filter(call=>call.options.method==='POST').length,1,'preview sends no confirmed append');
+    const confirm=panel.querySelector('[data-filing-annotation-confirm]');assert.ok(confirm);
+    assert.match(panel.querySelector('[data-filing-annotation-preview]').textContent,/Saved <original> source/);
+    assert.equal(panel.querySelector('[data-filing-annotation-preview] original'),null);
+    w.confirm=()=>false;await confirm.onclick({target:confirm});
+    assert.equal(calls.filter(call=>String(call.url).endsWith('/annotations/confirm')).length,0);
+    w.confirm=()=>true;await confirm.onclick({target:confirm});
+    const write=calls.find(call=>String(call.url).endsWith('/annotations/confirm'));
     assert.ok(write);
     assert.equal(write.options.headers['If-Match'],'"2"');
     assert.match(write.options.headers['Idempotency-Key'],/^filing-annotation:/);
@@ -106,5 +114,14 @@ test('annotation confirmation sends If-Match, a one-time write key and the confi
     assert.equal(body.expectedVersion,2);
     assert.equal(body.sectionKey,'item-1a-risk-factors');
     assert.match(panel.querySelector('[data-filing-annotations]').textContent,/批注版本 3/);
+    const originalFetch=w.fetch;let releaseDraft;
+    w.fetch=(url,options)=>String(url).endsWith('/annotations/preview')?new Promise(resolve=>{releaseDraft=()=>originalFetch(url,options).then(resolve);}):originalFetch(url,options);
+    const text=panel.querySelector('[data-filing-annotation-body]');text.value='Another saved interpretation';
+    const late=panel.querySelector('[data-filing-annotation-save]').onclick({target:panel.querySelector('[data-filing-annotation-save]')});
+    await new Promise(resolve=>setImmediate(resolve));assert.ok(releaseDraft);
+    text.value='Edited while loading';text.dispatchEvent(new w.Event('input',{bubbles:true}));
+    await releaseDraft();await late;
+    assert.equal(panel.querySelector('[data-filing-annotation-preview]').hidden,true,'an old preview response cannot restore confirmation after input changes');
+    assert.equal(panel.querySelector('[data-filing-annotation-confirm]'),null);
   }finally{dom.window.close();}
 });
