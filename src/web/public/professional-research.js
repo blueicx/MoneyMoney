@@ -99,7 +99,7 @@
     panel.hidden=false;
     const instrument = /^stock:us:[A-Z][A-Z0-9.-]{0,14}$/.test(current.instrument) ? current.instrument : /^us[A-Z][A-Z0-9.-]{0,14}$/.test(current.instrument) ? 'stock:us:' + current.instrument.slice(2).replace(/\.(OQ|N)$/, '') : null;
     panel.innerHTML='<h3>SEC 财报版本研究台</h3><p>仅当前股票。先手动索引官方 10-K/10-Q，再检索本地段落、对照同类申报并保存原文批注；不会自动调用 AI 或生成订单。</p>' +
-      '<p data-filing-context></p><div data-filing-controls><button type="button" data-filing-index>索引最新官方财报</button> <button type="button" data-filing-list>查看已索引文件</button><form data-filing-search><label>关键词 <input name="query" maxlength="200" required placeholder="如 tariffs / liquidity"></label><label>已发布时间截止 <input name="asOf" type="date"></label><button type="submit">检索原文段落</button></form></div><p data-filing-status role="status"></p><div data-filing-results></div>' +
+      '<p data-filing-context></p><div data-filing-controls><button type="button" data-filing-index>采集最新财报预览</button> <button type="button" data-filing-list>查看已索引文件</button><form data-filing-search><label>关键词 <input name="query" maxlength="200" required placeholder="如 tariffs / liquidity"></label><label>已发布时间截止 <input name="asOf" type="date"></label><button type="submit">检索原文段落</button></form></div><p data-filing-status role="status"></p><div data-filing-index-preview hidden></div><div data-filing-results></div>' +
       '<details data-filing-version-desk><summary>跨期章节对照与原文批注</summary><p>只比较同一股票、同类 10-K 或 10-Q 的稳定章节；表单口径、主体或章节证据不一致时显示不可比较。批注追加保存，不改原文。</p>' +
       '<div class="compact-controls"><label>基准文件 <select data-filing-base disabled></select></label><label>对照文件 <select data-filing-current disabled></select></label><button type="button" data-filing-compare disabled>对照</button></div><div data-filing-compare-results></div>' +
       '<hr><div class="compact-controls"><label>批注文件 <select data-filing-annotation-doc disabled></select></label><label>稳定章节 <select data-filing-annotation-section disabled></select></label><label>起始段 <input data-filing-annotation-start type="number" min="1" value="1"></label><label>结束段 <input data-filing-annotation-end type="number" min="1" value="1"></label></div><label>批注 <textarea data-filing-annotation-body maxlength="4000" rows="3" placeholder="记录与原文段落相关的判断、反证或复查问题"></textarea></label><button type="button" data-filing-annotation-save disabled>追加批注</button><div data-filing-annotations></div></details>';
@@ -148,10 +148,29 @@
         '<p>可比章节 '+data.summary.alignedSections+' · 未变 '+data.summary.unchangedSections+' · 基准独有 '+data.summary.baseOnlySections+' · 对照独有 '+data.summary.currentOnlySections+'</p><p>对照 Hash '+esc(data.contentHash)+'</p>'+
         data.sections.slice(0,24).map(section=>'<details><summary>'+esc(section.heading)+' · '+esc(section.status)+' · '+section.changedParagraphs+' 段差异</summary><p>'+esc(section.reason || section.alignmentEvidence.join(' / '))+'</p>'+section.changes.slice(0,20).map(change=>'<article><strong>'+esc(change.kind)+' · '+esc((change.baseParagraph??'—')+' → '+(change.currentParagraph??'—'))+'</strong><p>基准：'+esc(change.baseText||'缺失')+'</p><p>对照：'+esc(change.currentText||'缺失')+'</p><p>'+esc(change.baseCitation||'')+'<br>'+esc(change.currentCitation||'')+'</p></article>').join('')+(section.truncated?'<p>本节只展示部分差异，原始文件完整保留。</p>':'')+'</details>').join('');
     }
-    panel.querySelector('[data-filing-index]').onclick=async event=>{
-      event.target.disabled=true;status.textContent='正在核验 SEC 目录与原文（最多 4MB，不自动重试）…';
-      try { const body=await request('/api/research/filings/index',{method:'POST',headers:{'Idempotency-Key':writeKey('filing-index')},body:JSON.stringify({instrument})});status.textContent=body.data.form+' '+body.data.accession+' 已索引 '+body.data.paragraphs+' 段；来源 SEC EDGAR，发布 '+body.data.publishedAt; }
-      catch(error){errorMessage(error);}finally{event.target.disabled=false;}
+    let indexEpoch=0,pendingIndex=null;
+    const indexPreview=panel.querySelector('[data-filing-index-preview]'),indexButton=panel.querySelector('[data-filing-index]');
+    function clearIndexDraft(){indexEpoch++;pendingIndex=null;indexPreview.replaceChildren();indexPreview.hidden=true;}
+    indexButton.onclick=async event=>{
+      if(signal.aborted)return;clearIndexDraft();const generation=indexEpoch,requestId=writeKey('filing-index');
+      event.target.disabled=true;status.textContent='正在核验 SEC 目录并下载待确认原文（最多 4MB，未写入索引，不自动重试）…';
+      try {
+        const body=await request('/api/research/filings/index/preview',{method:'POST',headers:{'Idempotency-Key':requestId},body:JSON.stringify({instrument})});
+        if(generation!==indexEpoch)return;const d=body.data,document=d.preview.document;
+        pendingIndex={...d,requestId};indexPreview.hidden=false;
+        indexPreview.innerHTML='<article><h4>待确认的原文索引</h4><p>'+esc(document.form+' · '+document.accession+' · '+document.paragraphs+' 段')+'</p><p>发布 '+esc(document.publishedAt)+' · 本次抓取 '+esc(document.retrievedAt)+'</p><p>正文 Hash '+esc(document.contentHash)+'</p><p>'+esc(d.preview.excerpt)+'</p><p>仅暂存在有界内存；5 分钟内有效，重启或草稿被新预览替代后需重新预览。明确确认后才保存；来源核验沿用 SEC 目录证据。</p><button type="button" data-filing-index-confirm>确认索引此文件</button> <button type="button" data-filing-index-cancel>取消本次预览</button></article>';
+        indexPreview.querySelector('[data-filing-index-cancel]').onclick=()=>{clearIndexDraft();status.textContent='已取消，未写入原文索引。';};
+        indexPreview.querySelector('[data-filing-index-confirm]').onclick=async event=>{
+          const pending=pendingIndex;if(!pending||signal.aborted)return;
+          if(!confirm('确认将这份已预览的 SEC 原文和章节保存到本地索引？')){status.textContent='已取消，未写入原文索引。';return;}
+          event.target.disabled=true;indexButton.disabled=true;const cancel=indexPreview.querySelector('[data-filing-index-cancel]');cancel.disabled=true;
+          try{
+            const saved=await request('/api/research/filings/index/confirm',{method:'POST',headers:{'Idempotency-Key':pending.requestId,'If-Match':'"'+pending.revision+'"'},body:JSON.stringify({draftId:pending.draftId,expiresAt:pending.expiresAt,previewHash:pending.preview.contentHash,previewToken:pending.previewToken,acknowledge:true})});
+            if(pendingIndex!==pending)return;clearIndexDraft();status.textContent=saved.data.form+' '+saved.data.accession+' 已明确确认并索引 '+saved.data.paragraphs+' 段；可查看已索引文件。';
+          }catch(error){if(pendingIndex===pending)errorMessage(error);}finally{event.target.disabled=false;cancel.disabled=false;indexButton.disabled=false;}
+        };
+        status.textContent='请核对原文身份和节选，再明确确认；尚未写入索引。';
+      }catch(error){if(generation===indexEpoch)errorMessage(error);}finally{event.target.disabled=false;}
     };
     panel.querySelector('[data-filing-list]').onclick=async()=>{
       status.textContent='正在读取本地索引…';

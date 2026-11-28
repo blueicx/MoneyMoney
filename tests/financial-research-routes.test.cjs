@@ -37,12 +37,19 @@ test('financial research API enforces admin, CSRF, write keys and same-instrumen
  try{
   assert.equal((await fetch(baseUrl+'?instrument=stock:us:AAPL')).status,403);
   assert.equal((await fetch(baseUrl+'/index',{method:'POST',headers:admin,body:JSON.stringify({instrument:'stock:us:AAPL'})})).status,403);
-  assert.equal((await fetch(baseUrl+'/index',{method:'POST',headers:{...admin,'x-csrf-token':'fixture-csrf'},body:JSON.stringify({instrument:'stock:us:AAPL'})})).status,400);
-  assert.equal((await fetch(baseUrl+'/index',{method:'POST',headers:csrf,body:JSON.stringify({instrument:'stock:us:AAPL',url:'http://localhost/'})})).status,400);
+  assert.equal((await fetch(baseUrl+'/index',{method:'POST',headers:{...admin,'x-csrf-token':'fixture-csrf'},body:JSON.stringify({instrument:'stock:us:AAPL'})})).status,428);
+  assert.equal((await fetch(baseUrl+'/index/preview',{method:'POST',headers:csrf,body:JSON.stringify({instrument:'stock:us:AAPL',url:'http://localhost/'})})).status,400);
   assert.equal(loads,0);
-  assert.equal((await fetch(baseUrl+'/index',{method:'POST',headers:csrf,body:JSON.stringify({instrument:'crypto:binance:BTCUSDT'})})).status,400);
-  assert.equal((await fetch(baseUrl+'/index',{method:'POST',headers:csrf,body:JSON.stringify({instrument:'stock:us:AAPL',accession:'0000320193-24-000001'})})).status,201);
-  assert.equal((await fetch(baseUrl+'/index',{method:'POST',headers:{...csrf,'idempotency-key':'index-request-0002'},body:JSON.stringify({instrument:'stock:us:AAPL'})})).status,201);
+  assert.equal((await fetch(baseUrl+'/index/preview',{method:'POST',headers:csrf,body:JSON.stringify({instrument:'crypto:binance:BTCUSDT'})})).status,400);
+  const indexFiling=async(input,headers)=>{
+   const before=store.list(input.instrument).length;
+   const response=await fetch(baseUrl+'/index/preview',{method:'POST',headers,body:JSON.stringify(input)});assert.equal(response.status,200);const d=(await response.json()).data;
+   assert.equal(store.list(input.instrument).length,before,'download preview does not index');
+   const proof={draftId:d.draftId,expiresAt:d.expiresAt,previewHash:d.preview.contentHash,previewToken:d.previewToken,acknowledge:true};
+   const confirm=await fetch(baseUrl+'/index/confirm',{method:'POST',headers:{...headers,'if-match':String(d.revision)},body:JSON.stringify(proof)});assert.equal(confirm.status,201);return (await confirm.json()).data;
+  };
+  await indexFiling({instrument:'stock:us:AAPL',accession:'0000320193-24-000001'},csrf);
+  await indexFiling({instrument:'stock:us:AAPL'},{...csrf,'idempotency-key':'index-request-0002'});
   const listed=await (await fetch(baseUrl+'?instrument=stock:us:AAPL',{headers:admin})).json();assert.equal(listed.data.length,2);
   const search=await (await fetch(baseUrl+'/search?instrument=stock:us:AAPL&q=tariffs&asOf=2026-01-01T00:00:00Z',{headers:admin})).json();
   assert.equal(search.data.length,2);assert.ok(search.data.every(row=>row.sectionKey==='item-1a-risk-factors'&&row.citation.includes(row.contentHash)));

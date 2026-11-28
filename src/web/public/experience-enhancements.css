@@ -493,8 +493,9 @@ html[data-mm-density="wide"] .workspace-main { padding-inline: clamp(18px,2vw,38
 [data-local-report-plans] [data-report-refs] > label > span { min-width: 0; flex: 1; }
 [data-local-report-plans] [data-report-refs] input { width: auto; flex-shrink: 0; }
 [data-local-report-plans] :is([data-report-new], [data-report-preview])[hidden] { display: none; }
-#financial-text-research [data-filing-annotation-preview] { min-width:0; margin:12px 0; padding:12px; border:1px solid var(--border); border-radius:9px; background:var(--bg-secondary); overflow-wrap:anywhere; }
-#financial-text-research [data-filing-annotation-preview][hidden] { display:none; }
+#financial-text-research { min-width:0; overflow-wrap:anywhere; }
+#financial-text-research :is([data-filing-annotation-preview], [data-filing-index-preview]) { min-width:0; margin:12px 0; padding:12px; border:1px solid var(--border); border-radius:9px; background:var(--bg-secondary); overflow-wrap:anywhere; }
+#financial-text-research :is([data-filing-annotation-preview], [data-filing-index-preview])[hidden] { display:none; }
 #financial-text-research [data-filing-annotation-preview] pre { max-width:100%; max-height:240px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font:12px/1.6 ui-monospace,monospace; }
 #financial-text-research .compact-controls { display:flex; flex-wrap:wrap; align-items:flex-end; gap:10px; }
 #financial-text-research .compact-controls > label { display:flex; flex-direction:column; gap:5px; flex:1 1 180px; min-width:0; font-size:12px; color:var(--text-secondary); }

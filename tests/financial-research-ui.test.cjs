@@ -125,3 +125,17 @@ test('annotation confirmation sends If-Match, a one-time write key and the confi
     assert.equal(panel.querySelector('[data-filing-annotation-confirm]'),null);
   }finally{dom.window.close();}
 });
+
+test('filing indexing has an independent escaped preview and confirmation with stable lost-response retry',async()=>{
+ const dom=mount(),w=dom.window,calls=[];let fail=true;
+ w.fetch=async(url,options)=>{calls.push({url,options});if(String(url).endsWith('/index/preview'))return {ok:true,json:async()=>({success:true,data:{draftId:'11111111-1111-4111-8111-111111111111',revision:0,expiresAt:123,previewToken:'b'.repeat(64),preview:{contentHash:'a'.repeat(64),document:{form:'10-K',accession:'fixed-accession',contentHash:'c'.repeat(64),publishedAt:'2025-01-01',retrievedAt:'2025-01-02',paragraphs:2},excerpt:'Saved <img src=x onerror=alert(1)> source'}}})};if(fail){fail=false;throw Error('lost response');}return {ok:true,json:async()=>({success:true,data:{form:'10-K',accession:'fixed-accession',paragraphs:2,publishedAt:'2025-01-01'}})};};
+ try{
+  const panel=w.document.getElementById('financial-text-research'),button=panel.querySelector('[data-filing-index]');
+  await button.onclick({target:button});assert.equal(calls.length,1);assert.match(calls[0].url,/\/index\/preview$/);
+  const preview=panel.querySelector('[data-filing-index-preview]');assert.equal(preview.hidden,false);assert.equal(preview.querySelector('img'),null);assert.match(preview.textContent,/<img/);
+  const confirm=preview.querySelector('[data-filing-index-confirm]');w.confirm=()=>false;await confirm.onclick({target:confirm});assert.equal(calls.length,1);
+  w.confirm=()=>true;await confirm.onclick({target:confirm});assert.match(panel.textContent,/lost response/);await confirm.onclick({target:confirm});
+  assert.equal(calls[1].options.body,calls[2].options.body);assert.deepEqual(calls[1].options.headers,calls[2].options.headers);assert.equal(calls[2].options.headers['If-Match'],'"0"');assert.equal(preview.hidden,true);
+  await button.onclick({target:button});preview.querySelector('[data-filing-index-cancel]').click();assert.ok(preview.hidden);assert.equal(calls.filter(r=>String(r.url).endsWith('/index/confirm')).length,2);
+ }finally{dom.window.close();}
+});

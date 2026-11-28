@@ -1,6 +1,7 @@
 import express from 'express';
 import { randomBytes } from 'node:crypto';
 import { FilingAnnotationConfirmation } from '../features/filing-annotation-confirmation';
+import { FilingIndexConfirmation } from '../features/filing-index-confirmation';
 import {
   FinancialTextIndex,
   filingHtmlText,
@@ -98,9 +99,17 @@ export function createFinancialResearchRouter(deps: {
   load?: typeof loadOfficialFilingText;
   csrfValid: (req: express.Request) => boolean;
   annotationKey?: Buffer;
+  indexKey?: Buffer;
 }) {
   const router = express.Router();
   const annotationConfirmation = new FilingAnnotationConfirmation(deps.index, deps.annotationKey || randomBytes(32));
+  const indexConfirmation = new FilingIndexConfirmation(deps.index, deps.indexKey || randomBytes(32));
+  const indexActor = (req: express.Request) => {
+    const user = (req as any).user || {};
+    const actor = user.username || user.user || user.id;
+    if (typeof actor !== 'string' || !actor.trim()) throw new Error('原文确认作者无效');
+    return actor;
+  };
   router.use((req, res, next) => {
     res.setHeader('Cache-Control', 'private, no-store');
     if ((req as any).user?.role !== 'admin') {
@@ -265,11 +274,21 @@ export function createFinancialResearchRouter(deps: {
       fail(res, error, '批注写入失败');
     }
   });
-  router.post('/index', async (req, res) => {
+  router.post('/index', (_req, res) => res.status(428).json({ success: false, reason: '原文索引前请先采集预览并明确确认' }));
+  router.post('/index/confirm', (req, res) => {
+    try {
+      requestFields(req.body || {}, ['draftId','expiresAt','previewHash','previewToken','acknowledge']);
+      if (Object.keys(req.query).length) throw new Error('原文确认不接受查询字段');
+      const data = indexConfirmation.confirm({ ...req.body, expectedRevision: expectedVersion(req, {}) }, indexActor(req), idempotencyKey(req));
+      return res.status(201).json(envelope(data.instrument, data, 'historical', '已明确确认并保存原文索引', [data.id]));
+    } catch (error) { return fail(res, error, '原文确认失败'); }
+  });
+  router.post('/index/preview', async (req, res) => {
     let key: string | null = null;
     try {
       requestFields(req.body || {}, ['instrument', 'accession']);
-      idempotencyKey(req);
+      const requestId = idempotencyKey(req), actor = indexActor(req);
+      if (Object.keys(req.query).length) throw new Error('原文预览不接受查询字段');
       const instrument = usFilingInstrument(String(req.body.instrument || ''));
       const accession = req.body.accession == null ? undefined : String(req.body.accession);
       if (accession && !/^\d{10}-\d{2}-\d{6}$/.test(accession)) throw new Error('申报编号无效');
@@ -284,8 +303,8 @@ export function createFinancialResearchRouter(deps: {
       if (loaded.instrument !== instrument || (accession && loaded.accession !== accession)) {
         throw new Error('来源申报身份与所选标的不一致');
       }
-      const data = deps.index().index(loaded);
-      res.status(201).json(envelope(instrument, data, 'historical', null, [data.id]));
+      const data = indexConfirmation.preview(loaded, actor, requestId);
+      res.json(envelope(instrument, data, 'preview', '原文仅暂存在有界内存，明确确认后才写入索引；重启后未确认草稿失效', [data.preview.document.id]));
     } catch (error) {
       res.status(errorStatus(error)).json({
         success: false,

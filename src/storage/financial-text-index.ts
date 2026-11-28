@@ -551,6 +551,9 @@ export class FinancialTextIndex {
       );
       CREATE INDEX IF NOT EXISTS financial_text_annotation_version
         ON financial_text_annotations(document_id, revision);
+      CREATE TABLE IF NOT EXISTS financial_text_index_receipts (
+        request_id TEXT PRIMARY KEY, content_hash TEXT NOT NULL, payload TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS audit_log (
         id TEXT PRIMARY KEY, chat_id TEXT, action TEXT NOT NULL, detail TEXT NOT NULL, at TEXT NOT NULL
       );
@@ -561,7 +564,7 @@ export class FinancialTextIndex {
     this.db.close();
   }
 
-  index(input: FilingTextInput): FilingTextDocument {
+  private prepareIndex(input: FilingTextInput) {
     const instrument = usFilingInstrument(input.instrument);
     if (!/^\d{10}-\d{2}-\d{6}$/.test(input.accession) || !SUPPORTED_FORMS.includes(input.form as typeof SUPPORTED_FORMS[number])) {
       throw new Error('仅支持有效 SEC 10-K/10-Q 申报');
@@ -595,6 +598,64 @@ export class FinancialTextIndex {
       paragraphs: paragraphs.length,
       publicationPrecision: input.publicationPrecision || 'verified-acceptance-time',
     };
+    return { record, paragraphs };
+  }
+
+  previewIndex(input: FilingTextInput) {
+    const { record, paragraphs } = this.prepareIndex(input);
+    const documents = this.db.prepare('SELECT * FROM financial_text_documents ORDER BY id').all();
+    const receipts = this.db.prepare('SELECT request_id,content_hash FROM financial_text_index_receipts ORDER BY request_id').all();
+    if (documents.length > 500 || receipts.length >= 5000) throw new Error('原文或确认目录超过预算，请保留原记录并归档');
+    const existing = this.document(record.id);
+    if (existing) {
+      if (existing.contentHash !== record.contentHash || existing.instrument !== record.instrument || existing.accession !== record.accession || existing.form !== record.form || existing.sourceUrl !== record.sourceUrl || existing.publishedAt !== record.publishedAt) throw new Error('同一申报内容发生变化，不能覆盖已索引文件');
+      const chunks = this.db.prepare('SELECT paragraph,text FROM financial_text_chunks WHERE document_id=? ORDER BY paragraph').all(record.id);
+      if (sha256(JSON.stringify(chunks)) !== sha256(JSON.stringify(paragraphs))) throw new Error('已保存原文段落变化，请复查');
+    }
+    const value = { schemaVersion: 1, revision: documents.length + receipts.length,
+      directoryHash: sha256(JSON.stringify({ documents, receipts })), document: record,
+      existingDocument: existing, excerpt: paragraphs.slice(0, 3).map(row => row.text).join('\n\n').slice(0, 600) };
+    return { ...value, contentHash: sha256(JSON.stringify(value)) };
+  }
+
+  private indexEvidenceHash(id: string) {
+    const chunks = this.db.prepare('SELECT paragraph,text FROM financial_text_chunks WHERE document_id=? ORDER BY paragraph').all(id);
+    const sections = this.db.prepare('SELECT * FROM financial_text_sections WHERE document_id=? ORDER BY section_key').all(id);
+    return sha256(JSON.stringify({ document: this.document(id), chunks, sections }));
+  }
+
+  confirmedIndex(requestId: string, requestHash: string, actor: string): FilingTextDocument | null {
+    if (!/^[A-Za-z0-9._:-]{8,128}$/.test(requestId) || !/^[a-f0-9]{64}$/.test(requestHash) || !actor || actor.length > 200) throw new Error('原文确认身份无效');
+    const row = this.db.prepare('SELECT content_hash,payload FROM financial_text_index_receipts WHERE request_id=?').get(requestId) as { content_hash: string; payload: string } | undefined;
+    if (!row) return null;
+    let receipt: { requestId: string; requestHash: string; actor: string; documentId: string; evidenceHash: string };
+    try { receipt = JSON.parse(row.payload); } catch { throw new Error('原文确认凭据不可核验'); }
+    const audit = this.db.prepare('SELECT detail FROM audit_log WHERE id=?').get('research-filing-index:' + sha256(requestId)) as { detail: string } | undefined;
+    if (row.content_hash !== sha256(row.payload) || receipt.requestId !== requestId || receipt.requestHash !== requestHash || receipt.actor !== actor || audit?.detail !== row.payload || receipt.evidenceHash !== this.indexEvidenceHash(receipt.documentId)) throw new Error('幂等键已用于不同原文或确认凭据已变化');
+    const document = this.document(receipt.documentId);
+    if (!document) throw new Error('确认原文未找到');
+    return document;
+  }
+
+  confirmIndex(input: FilingTextInput, previewHash: string, expectedRevision: number, requestId: string, requestHash: string, actor: string) {
+    return this.db.transaction(() => {
+      const previous = this.confirmedIndex(requestId, requestHash, actor);
+      if (previous) return previous;
+      const preview = this.previewIndex(input);
+      if (preview.revision !== expectedRevision) throw new Error('原文目录版本冲突，请重新预览');
+      if (preview.contentHash !== previewHash) throw new Error('原文或目录 Hash 已变化，请重新预览');
+      const document = this.index(input), at = new Date().toISOString();
+      const payload = JSON.stringify({ schemaVersion: 1, requestId, requestHash, actor, documentId: document.id,
+        instrument: document.instrument, market: 'stocks', previewHash, evidenceHash: this.indexEvidenceHash(document.id), at });
+      this.db.prepare('INSERT INTO financial_text_index_receipts(request_id,content_hash,payload) VALUES (?,?,?)').run(requestId, sha256(payload), payload);
+      this.db.prepare('INSERT INTO audit_log(id,chat_id,action,detail,at) VALUES (?,NULL,?,?,?)').run('research-filing-index:' + sha256(requestId), 'research-filing-index-confirmed', payload, at);
+      return document;
+    }).immediate();
+  }
+
+  index(input: FilingTextInput): FilingTextDocument {
+    const { record, paragraphs } = this.prepareIndex(input);
+    const { id, contentHash, publishedAt } = record;
     return this.db.transaction(() => {
       const old = this.document(id);
       if (old) {

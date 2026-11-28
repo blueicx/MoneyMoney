@@ -46,7 +46,7 @@ index.close();
 const isolatedEnvironment = {OPENROUTER_API_KEY:'',GROQ_API_KEY:'',DISCORD_WEBHOOK_URL:'',LARK_WEBHOOK_URL:'',LARK_WEBHOOK_SECRET:'',MONEYMONEY_WEBHOOK_URL:'',MONEYMONEY_WEBHOOK_SECRET:''};
 Object.assign(process.env, isolatedEnvironment);
 const base='http://127.0.0.1:3196';
-const child=spawn(process.execPath,['--require',path.resolve(__dirname,'../tests/helpers/offline-drill-guard.cjs'),path.resolve(__dirname,'../dist/web/server.js')],{cwd:data,env:{...process.env,MONEYMONEY_DATA_DIR:data,APP_HOST:'127.0.0.1',APP_PORT:'3196',MONEYMONEY_LOGIN_USER:'smoke-owner',MONEYMONEY_LOGIN_PASS:'isolated-smoke-password',MONEYMONEY_JWT_SECRET:'isolated-professional-smoke-secret-1234567890',TELEGRAM_NETWORK_ENABLED:'false',TELEGRAM_POLLING_ENABLED:'false',TELEGRAM_BOT_TOKEN:'',TELEGRAM_CHAT_ID:'',TELEGRAM_ALLOWED_CHAT_IDS:'',TELEGRAM_ADMIN_CHAT_IDS:'',WECOM_WEBHOOK_URL:'',BARK_DEVICE_KEY:'',MONEYMONEY_DISCORD_WEBHOOK_URL:'',MONEYMONEY_LARK_WEBHOOK_URL:'',MONEYMONEY_JSON_WEBHOOK_URL:'',AI_PAPER_TRADING_ENABLED:'false',PRIVATE_KEY:'',API_KEY:''},stdio:'ignore'});
+const child=spawn(process.execPath,['--require',path.resolve(__dirname,'../tests/helpers/offline-drill-guard.cjs'),'--require',path.resolve(__dirname,'../tests/helpers/filing-index-browser-fixture.cjs'),path.resolve(__dirname,'../dist/web/server.js')],{cwd:data,env:{...process.env,MONEYMONEY_DATA_DIR:data,MONEYMONEY_INDEX_BROWSER_FIXTURE:'true',APP_HOST:'127.0.0.1',APP_PORT:'3196',MONEYMONEY_LOGIN_USER:'smoke-owner',MONEYMONEY_LOGIN_PASS:'isolated-smoke-password',MONEYMONEY_JWT_SECRET:'isolated-professional-smoke-secret-1234567890',TELEGRAM_NETWORK_ENABLED:'false',TELEGRAM_POLLING_ENABLED:'false',TELEGRAM_BOT_TOKEN:'',TELEGRAM_CHAT_ID:'',TELEGRAM_ALLOWED_CHAT_IDS:'',TELEGRAM_ADMIN_CHAT_IDS:'',WECOM_WEBHOOK_URL:'',BARK_DEVICE_KEY:'',MONEYMONEY_DISCORD_WEBHOOK_URL:'',MONEYMONEY_LARK_WEBHOOK_URL:'',MONEYMONEY_JSON_WEBHOOK_URL:'',AI_PAPER_TRADING_ENABLED:'false',PRIVATE_KEY:'',API_KEY:''},stdio:'ignore'});
 async function main(){
   let browser,auditReader;
   try{
@@ -88,6 +88,27 @@ async function main(){
     assert.equal(await annotationCount(),1);assert.equal(JSON.stringify(auditReader.get('ai-paper-runners')),unchangedRunners);
     const annotationAudits=auditReader.listAudits().filter(row=>row.action==='research-filing-annotation-confirmed');assert.equal(annotationAudits.length,1);
     assert.equal((await page.request.post(annotationsUrl+'/preview',{data:{}})).status(),403,'preview requires CSRF');
+    const indexCount=()=>auditReader.db.prepare('SELECT COUNT(*) n FROM financial_text_documents').get().n;
+    const indexAudits=()=>auditReader.listAudits().filter(r=>r.action==='research-filing-index-confirmed').length;
+    const sourceReads=()=>fs.existsSync(path.join(data,'index-source-fixture.ndjson'))?fs.readFileSync(path.join(data,'index-source-fixture.ndjson'),'utf8').trim().split('\n').map(JSON.parse).filter(r=>r.kind==='html').length:0;
+    assert.equal(sourceReads(),0,'ordinary reading never downloads the raw filing');const countBefore=indexCount();
+    const previewIndex=async()=>{const [r]=await Promise.all([page.waitForResponse(r=>r.url().endsWith('/filings/index/preview')),panel.locator('[data-filing-index]').click()]);const body=await r.json();assert.equal(r.status(),200,JSON.stringify(body));return body.data;};
+    await previewIndex();const indexPreview=panel.locator('[data-filing-index-preview]');await indexPreview.waitFor({state:'visible'});assert.equal(indexCount(),countBefore);assert.equal(indexAudits(),0);assert.equal(sourceReads(),1);assert.equal(await indexPreview.locator('img').count(),0);
+    for(const theme of ['light','dark','money'])for(const width of [375,390,1003,1440]){
+      await page.setViewportSize({width,height:900});await page.evaluate(t=>document.documentElement.dataset.theme=t,theme);
+      await indexPreview.locator('[data-filing-index-confirm]').evaluate(n=>n.scrollIntoView({block:'center',behavior:'instant'}));
+      await page.screenshot({path:path.join(data,`index-preview-${theme}-${width}.png`)});
+      const indexGeometry=await panel.evaluate(n=>({width:n.clientWidth,scroll:n.scrollWidth,overflow:[...n.querySelectorAll('*')].filter(e=>e.getBoundingClientRect().right>innerWidth).map(e=>({tag:e.tagName,text:e.textContent.slice(0,80),width:e.getBoundingClientRect().width})).slice(0,5)}));
+      assert.ok(indexGeometry.scroll<=indexGeometry.width+1,JSON.stringify({theme,viewportWidth:width,...indexGeometry}));
+      assert.ok(await indexPreview.locator('[data-filing-index-confirm]').evaluate(n=>{const r=n.getBoundingClientRect(),hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&(hit===n||n.contains(hit));}));
+    }
+    await indexPreview.locator('[data-filing-index-cancel]').click();assert.equal(indexCount(),countBefore);assert.equal(indexAudits(),0);await previewIndex();
+    page.once('dialog',d=>d.dismiss());await indexPreview.locator('[data-filing-index-confirm]').click();assert.equal(indexCount(),countBefore);
+    page.once('dialog',d=>d.accept());const [indexConfirmed]=await Promise.all([page.waitForResponse(r=>r.url().endsWith('/filings/index/confirm')),indexPreview.locator('[data-filing-index-confirm]').click()]);assert.equal(indexConfirmed.status(),201);const indexed=(await indexConfirmed.json()).data;assert.equal(indexed.accession,'0000320193-25-000002');assert.equal(indexCount(),countBefore+1);assert.equal(indexAudits(),1);
+    const indexHeaders=indexConfirmed.request().headers(),indexBody=JSON.parse(indexConfirmed.request().postData());
+    const indexRetry=await page.request.post(base+'/api/research/filings/index/confirm',{headers:{'x-csrf-token':indexHeaders['x-csrf-token'],'if-match':indexHeaders['if-match'],'idempotency-key':indexHeaders['idempotency-key']},data:indexBody});assert.equal(indexRetry.status(),201);assert.equal((await indexRetry.json()).data.id,indexed.id);assert.equal(indexAudits(),1);assert.equal(JSON.stringify(auditReader.get('ai-paper-runners')),unchangedRunners);
+    assert.equal((await page.request.post(base+'/api/research/filings/index/preview',{data:{instrument:'stock:us:AAPL'}})).status(),403);
+    const indexGuest=await browser.newContext();try{assert.ok([401,403].includes((await indexGuest.request.post(base+'/api/research/filings/index/preview',{data:{instrument:'stock:us:AAPL'}})).status()));}finally{await indexGuest.close();}
     const themes=[];
     for(const theme of ['light','dark','money']){
       const style=await page.evaluate(async theme=>{if(theme==='light')document.documentElement.removeAttribute('data-theme');else document.documentElement.setAttribute('data-theme',theme);await new Promise(resolve=>setTimeout(resolve,200));const b=getComputedStyle(document.querySelector('[data-filing-list]'));return {color:b.color,background:b.backgroundColor,radius:b.borderRadius};},theme);
