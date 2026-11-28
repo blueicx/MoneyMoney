@@ -227,7 +227,7 @@ export class ReportScheduleStore {
     return bytes;
   }
 
-  private verifyPublication(pointer: ReportSchedule, window: string, target: string, now: number, historical=false) {
+  private verifyPublication(pointer: ReportSchedule, window: string, target: string, now: number, historical=false,byteLimit=MAX_REPORT_BYTES) {
     const directory = target + '.report', legacy = target + '.manifest.json';
     const bundled = fs.existsSync(directory), flat = fs.existsSync(legacy);
     if (!bundled && !flat) return null;
@@ -242,8 +242,8 @@ export class ReportScheduleStore {
           !Number.isFinite(generatedAt) || generatedAt < Date.parse(pointer.createdAt) || generatedAt > now ||
           (bundled && (raw.schema !== 2 || raw.runId !== runId ||
             (historical?(!Number.isSafeInteger(raw.scheduleVersion)||raw.scheduleVersion<1||raw.scheduleVersion>pointer.version):raw.scheduleVersion !== pointer.version)))) throw Error('报告发布身份不一致');
-      const html = this.readArtifact(bundled ? path.join(directory, 'report.html') : target + '.html', MAX_REPORT_BYTES);
-      const json = this.readArtifact(bundled ? path.join(directory, 'report.json') : target + '.json', MAX_REPORT_BYTES);
+      const html = this.readArtifact(bundled ? path.join(directory, 'report.html') : target + '.html', byteLimit);
+      const json = this.readArtifact(bundled ? path.join(directory, 'report.json') : target + '.json', byteLimit);
       if (bytesHash(html) !== raw.htmlHash || bytesHash(json) !== raw.jsonHash) throw Error('报告文件 Hash 不一致');
       return { proof:{ runId, generatedAt: new Date(generatedAt).toISOString(), htmlHash: raw.htmlHash as string, jsonHash: raw.jsonHash as string },html,json };
     } catch {
@@ -273,11 +273,11 @@ export class ReportScheduleStore {
     return proof&&proof.generatedAt===pointer.lastGeneratedAt?proof:null;
   }
 
-  archivedReport(id:string,window:string,runId:string,format:'html'|'json'){
+  archivedReport(id:string,window:string,runId:string,format:'html'|'json',byteLimit=MAX_REPORT_BYTES){
     const pointer=this.read(id),audit=this.archivedProof(pointer,window);
     if(!audit||audit.runId!==runId)throw Error('报告或原始审计证据不存在');
     const folder=path.resolve(this.root,pointer.id),target=path.resolve(folder,window.replace(':','_'));
-    const verified=this.outputDirectory(folder,pointer.id,false)?this.verifyPublication(pointer,window,target,this.now(),true):null;
+    const verified=this.outputDirectory(folder,pointer.id,false)?this.verifyPublication(pointer,window,target,this.now(),true,Math.min(byteLimit,MAX_REPORT_BYTES)):null;
     if(!verified||verified.proof.generatedAt!==audit.generatedAt||verified.proof.htmlHash!==audit.htmlHash||verified.proof.jsonHash!==audit.jsonHash){
       throw Error('已保存报告与原始审计不一致，保留原件');
     }

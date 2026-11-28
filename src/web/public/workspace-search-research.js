@@ -74,7 +74,7 @@
  function install(){
   const host=document.getElementById('mm-research-lab');if(!host||panel)return;
   panel=make('details');panel.className='mm-data-assets';panel.dataset.savedWorkspaceSearch='';
-  panel.innerHTML='<summary>跨项目检索</summary><p>搜索本机研究项目和保存工作区。每市场最多包含最近 50 条证据和 50 条决策；日志与报告记录来自最近 1000 条审计，不包含报告正文。</p><form><label>检索词<input name="q" type="search" maxlength="200" required></label><label>市场<select name="scope"><option value="all">四市场</option><option value="current">当前市场</option></select></label><label>记录类型<select name="type"><option value="">全部</option></select></label><button type="submit">检索保存记录</button></form><p role="status"></p><div data-diagnostic-result></div><button type="button" data-search-more hidden>下一页</button>';
+  panel.innerHTML='<summary>跨项目检索</summary><p>搜索本机研究项目和保存工作区。每市场最多包含最近 50 条证据和 50 条决策；日志来自最近 1000 条审计，至多读取其中最近 12 份通过核对的本地报告正文。</p><form><label>检索词<input name="q" type="search" maxlength="200" required></label><label>市场<select name="scope"><option value="all">四市场</option><option value="current">当前市场</option></select></label><label>记录类型<select name="type"><option value="">全部</option></select></label><button type="submit">检索保存记录</button></form><p role="status"></p><div data-diagnostic-result></div><button type="button" data-search-more hidden>下一页</button>';
   host.append(panel);form=panel.querySelector('form');status=panel.querySelector('[role=status]');results=panel.querySelector('[data-diagnostic-result]');more=panel.querySelector('[data-search-more]');
   for(const [id,label] of Object.entries(types)){const option=make('option',label);option.value=id;form.elements.type.append(option);}
   form.onsubmit=event=>{

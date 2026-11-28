@@ -310,6 +310,7 @@ import { HistoricalUniverseStore } from '../features/historical-universe';
 import { createHistoricalUniverseRouter } from './historical-universe-routes';
 import { createInsightRouter } from './insight-routes';
 import type { WorkspaceSearchDocument } from '../features/workspace-search';
+import { REPORT_SEARCH_BYTES,scheduledReportSearchDocument } from '../features/scheduled-report-search-document';
 import type { SourceHealthObservation } from '../features/source-health-dashboard';
 import { createAnalysisPreviewRouter } from './analysis-preview-routes';
 import { buildSavedSignalBoard } from '../features/saved-signal-board';
@@ -909,6 +910,7 @@ app.use('/api',createInsightRouter({
         updatedAt:record.review?.at||record.createdAt,ownerAdmin:true});
     }
     const scheduleProjects=new Map(reportScheduleStore.list().map(row=>[row.id,row.projectId]));
+    let reportBodies=0;
     for(const row of stateStore.listAudits(1000)){
       if(!/^(research-|report-schedule-)/.test(row.action))continue;
       let detail:Record<string,unknown>;
@@ -917,6 +919,14 @@ app.use('/api',createInsightRouter({
       const market=projectId?projects.get(projectId):undefined;
       if(!projectId||!market||(detail.market!==undefined&&detail.market!==market))continue;
       const report=['report-schedule-generated','report-schedule-reconciled'].includes(row.action);
+      if(report&&reportBodies<12&&typeof detail.id==='string'&&typeof detail.window==='string'&&typeof detail.runId==='string'){
+        reportBodies++;
+        try{
+          const archive=reportScheduleStore.archivedReport(detail.id,detail.window,detail.runId,'json',REPORT_SEARCH_BYTES);
+          add(scheduledReportSearchDocument(archive.bytes,{id:row.id,projectId,market,generatedAt:row.at}));
+          continue;
+        }catch{/* The original audit description remains searchable if the report cannot be checked. */}
+      }
       add({id:row.id,type:report?'report':'journal',market,title:report?'本地报告生成记录':row.action,text:`${row.action}\n${row.detail}`,
         updatedAt:row.at,projectId,ownerAdmin:true});
     }

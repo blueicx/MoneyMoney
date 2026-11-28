@@ -247,6 +247,15 @@ async function main(){
   await plans.getByText('找到 1 个保存的计划。',{exact:true}).waitFor();
   assert.deepEqual((await listPlans()).map(row=>row.id),[scheduleId]);
   assert.equal(fs.existsSync(htmlFile),true,'removing a schedule preserves published artifacts');
+  const findReport=()=>context.request.get(base+'/api/workspace/search?'+new URLSearchParams({q:'只读取保存内容',types:'report'})).then(r=>r.json());
+  const indexed=await findReport();
+  assert.equal(indexed.success,true);assert.equal(indexed.total,1);
+  assert.equal(indexed.hits[0].projectId,reportProjectId);
+  assert.match(indexed.hits[0].snippet,/只读取保存内容/);
+  fs.appendFileSync(jsonFile,'\n');
+  const altered=await findReport();
+  assert.equal(altered.total,0,'an audit entry alone cannot preserve stale report body search results');
+  assert.notEqual(altered.indexDigest,indexed.indexDigest);
   const guest=await browser.newContext();try{
    assert.equal((await guest.request.post(base+'/api/auth/guest')).status(),200);
    assert.equal((await guest.request.get(base+href)).status(),403);
