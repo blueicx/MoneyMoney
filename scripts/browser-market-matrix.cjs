@@ -1093,6 +1093,42 @@ async function main() {
     fs.writeFileSync(path.join(isolatedDataDir,'workspace-layout-audit.json'),JSON.stringify(layoutAudit,null,2));
     const overflow=layoutAudit.filter(row=>row.document>row.viewport+2);
     assert.deepEqual(overflow,[],`workspace viewport overflow: ${JSON.stringify(overflow)}`);
+    // Closed disclosures hide form-size defects from the normal workspace audit.
+    // Open only research disclosures; never activate a submit, model or scheduling action.
+    const disclosureAudit=[];
+    await page.evaluate(()=>{setMarketScope('stocks',{openTab:false});openWorkspace('research-lab');});
+    const researchTabs=await page.locator('#mm-research-lab [data-research-tab]').evaluateAll(nodes=>nodes.map(n=>n.dataset.researchTab));
+    for(const tab of researchTabs) {
+      await page.locator(`#mm-research-lab [data-research-tab="${tab}"]`).click();
+      await page.locator('#mm-research-lab').evaluate(lab=>{for(const details of lab.querySelectorAll('details'))details.open=true;});
+      for(const theme of ['light','dark','money'])for(const width of [375,390,1003,1440]) {
+        await page.setViewportSize({width,height:900});
+        await page.evaluate(theme=>document.documentElement.setAttribute('data-theme',theme),theme);
+        await page.waitForTimeout(220);
+        const audit=await page.locator('#mm-research-lab').evaluate(lab=>{
+          const visible=node=>node.getClientRects().length&&getComputedStyle(node).visibility!=='hidden';
+          const controls=[...lab.querySelectorAll('input,select,textarea,button,summary')].filter(visible);
+          return {viewport:innerWidth,document:document.documentElement.scrollWidth,
+            disclosures:[...lab.querySelectorAll('details[open]')].filter(visible).length,controls:controls.length,
+            clipped:controls.filter(node=>{const box=node.getBoundingClientRect();return box.left < -2 || box.right > innerWidth+2;})
+              .map(node=>({tag:node.tagName,label:(node.getAttribute('aria-label')||node.name||node.textContent).trim().slice(0,90),box:node.getBoundingClientRect().toJSON()}))};
+        });
+        disclosureAudit.push({tab,theme,width,...audit});
+        if(width===390&&theme==='money') {
+          const target=page.locator('#mm-research-lab input:visible:not([type="hidden"]),#mm-research-lab textarea:visible,#mm-research-lab select:visible').last();
+          await target.evaluate(node=>node.scrollIntoView({block:'center',behavior:'instant'}));
+          await target.focus();
+          assert.equal(await target.evaluate(node=>document.activeElement===node),true,'expanded form controls accept keyboard focus');
+          const reachable=await target.evaluate(node=>{const box=node.getBoundingClientRect(),nav=document.getElementById('mm-mobile-actions')?.getBoundingClientRect();return box.top>=0&&box.bottom<=(nav?.top??innerHeight);});
+          assert.equal(reachable,true,`${tab}: final expanded control remains above mobile navigation`);
+          await page.screenshot({path:path.join(isolatedDataDir,`expanded-research-${tab}-money-390.png`)});
+        }
+      }
+    }
+    fs.writeFileSync(path.join(isolatedDataDir,'research-disclosure-audit.json'),JSON.stringify(disclosureAudit,null,2));
+    assert.ok(disclosureAudit.every(row=>row.disclosures>0&&row.controls>0),'expanded research forms are present in every tab');
+    const clippedDisclosures=disclosureAudit.filter(row=>row.document>row.viewport+2||row.clipped.length);
+    assert.deepEqual(clippedDisclosures,[],`expanded research controls overflow: ${JSON.stringify(clippedDisclosures)}`);
     await page.setViewportSize({ width: 390, height: 844 });
     assert.equal(await page.locator('#center-workspace').isVisible(), true);
     assert.deepEqual(pageErrors, []);
