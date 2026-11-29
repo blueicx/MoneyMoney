@@ -58,16 +58,32 @@
 
 驱动退出 0 只表示完整收集，整体状态为 `not-comparable`，不得计为通过。未增加或保留未经门槛验证的性能优化候选；本轮发布的是独立验收的功能代码。
 
-## 24 小时隔离验收：运行中
+## 24 小时隔离验收：未通过，已结束
 
 - 新描述符 `E:\MYC\mm-total-0fedba8-24h-run.json`，完整保留 `start` 输出的 schema 2、runId、pid、OS 启动身份、launchSignature、固定构建与 Hash。
 - runId `30a32266-d402-4553-b864-3c0adad1fb36`；supervisorDir `E:\MYC\mm-total-0fedba8-24h-supervised`；固定导出及 dist 指纹同上。
-- 启动时间 `2026-11-29T06:22:36.269Z`；四市场首次加载完成后，于 `2026-11-29T06:23:21.255Z` 开始从零测量。上海时间不早于 2026-11-30 14:23:21.255 才可能满足 1440 分钟；尚无终验结论。
+- 启动时间 `2026-11-29T06:22:36.269Z`；四市场首次加载完成后，于 `2026-11-29T06:23:21.255Z` 开始从零测量。原计划连续满 1440 分钟；该轮已于 `2026-11-29T06:35:52.275Z` 提前失败，不能继续计时。
 - 初次检查签名、进程身份、固定构建与心跳一致，已进入 measurement。初期滚动检查仅为 `progressOnly`，不能替代连续时长及真实来源终验。
 - 发布归档时已测量 304109.9657ms，5 次观察、20 个四市场来源探针、0 重启，初期 rolling／sourceProgress 均 passed；两项仍仅为进展检查，不是终验通过。
 - 原始证据目录 `E:\MYC\mm-total-0fedba8-24h-supervised\runs\30a32266-d402-4553-b864-3c0adad1fb36`，持续保留 `soak-report.json`、`source-probes.ndjson`、`network.ndjson` 和 supervisor.log。
-- 每小时跟进 `moneymoney-24` 已创建，仅重要变化、失败、完成或需用户处理时通知。旧跟进已不存在，更新请求明确返回不存在后才创建，没有重复启动进程。
+- 每小时跟进 `moneymoney-24` 创建后在首轮跟进识别本次失败；确认监督器已退出、无待观察轮次后，已按约删除该跟进，没有启动替代进程。
 - 必须连续满 1440 分钟、无重启、无超过五分钟监测／来源缺口、滚动阈值通过、`continuousAcceptance` 与 `publicSourceAcceptance` 均 passed，并重读原始 NDJSON 核验后才通过。失败保留证据、不续算、不自动重启、不放宽阈值。旧轮均不计入本轮。
+
+### 失败复核（2026-11-29）
+
+- `inspect --descriptor` 返回 `failed`、`soak child exited 1`。runId、固定 commit、dist 指纹及签名运行记录一致。监督器进程 PID 61180 已结束，无残留该轮测试进程；不是继续运行中的轮次。
+- 原报告 `status=failed`，实际测量 `750631.4238ms`（12 分 30.631 秒）、11 次观察、0 重启；原始来源 44 行、网络日志 4498 行。`continuousAcceptance` 与 `publicSourceAcceptance` 均未生成，远未达到 24 小时。
+- 原错误为 `nodes growth beyond original allowance; listeners growth beyond original allowance`。第 10→11 次观察节点由 24070 回升至 26871（+2801，原门槛 +1000），监听器由 1187 回升至 1297（+110，原门槛 +40），触发既有滚动窗口检查。
+- 第 3 次稳定观察为 26699 节点／1291 监听器，第 11 次相对该观察仅 +172／+6；第 10 次存在明显下降。因此当前证据证明滚动门槛失败，尚不能单凭总数确认持续泄漏、或确认这是采样／上下文变化。未修改测量规则或放宽阈值；根因需要独立诊断。
+- 观察间最大间隔 78582.943ms，无超过五分钟监测间隔；页面运行错误 0，报告请求失败 22。来源进展检查为 passed，但仅 `progressOnly`：股票 8/11、虚拟币 11/11、期权 11/11、预测市场 7/11 个成功探针，不是完整来源终验通过。
+- 原始文件完整保留，SHA-256 如下。未重启、未续算、未改生产、未改 runner。若后续修复，须独立固定新构建并从零测满 24 小时。
+
+| 原始证据 | SHA-256 |
+|---|---|
+| soak-report.json | `345f4d02ee072a44cecfce609b423cbe5fad310ab6ba743b1f5df41c512a08d0` |
+| source-probes.ndjson | `a2a9562866a275215771e960f6c3a9758e017b79de3fd4c9e14e8dbe4bf0c278` |
+| network.ndjson | `ad4da62e3c81d2b35ad900a69eacb1ab816047768617757b68b5639a2cddb959` |
+| supervisor.log | `042e0093ee5c7a2fed4f75c291e984c16a4ab9baf022a51697f3da651ab73e57` |
 
 ## 来源边界
 
