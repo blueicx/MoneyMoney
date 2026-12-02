@@ -7518,9 +7518,40 @@ function stockKlineUrl(symbol, period, apiSymbol, state = {}) {
 function bindStockKlineWorkspaceLifecycle() {
   if (window.__mmStockKlineWorkspaceLifecycleBound) return;
   window.__mmStockKlineWorkspaceLifecycleBound = true;
+  const setSuspended = active => {
+    if (Boolean(window.mmStockKlineSuspended) === !active) return;
+    window.mmStockKlineSuspended = !active;
+    if (active) {
+      window.requestAnimationFrame(() => {
+        if (window.mmStockKlineSuspended) return;
+        const canvas = document.getElementById('stock-kline');
+        if (!canvas || canvas.closest('[hidden]')) return;
+        if (canvas.closest('#stock-chart-card')?.dataset.klineState === 'ready') drawStockKline(canvas, stockChartKlines);
+        void loadStockChartEventRail();
+      });
+      return;
+    }
+    stockKlineController?.abort();
+    window.MoneyLiveKline?.stop();
+    const eventRail = window.mmStockChartEventRailState;
+    eventRail?.controller?.abort();
+    window.mmStockChartEventRailState = null;
+    window.mmStockChartEventKey = '';
+    window.mmStockChartEvents = [];
+    for (const id of ['stock-chart-patterns', 'stock-chart-pattern-list', 'stock-chart-signals',
+      'stock-chart-signal-markers', 'stock-chart-structure-list', 'stock-chart-event-markers',
+      'stock-chart-event-rail', 'stock-chart-ma-values']) {
+      const host = document.getElementById(id);
+      if (!host) continue;
+      delete host.mmExpandedSignalCluster;
+      if (id === 'stock-chart-signals') renderChartSignalList.views?.delete(host);
+      host.replaceChildren();
+    }
+  };
   window.addEventListener('mm-workspace-context', event => {
     const context = event.detail || {};
-    const active = context.market === 'stocks' && context.workspace === 'stock-quotes';
+    const active = context.market === 'stocks' && ['stock-quotes', 'radar'].includes(context.workspace);
+    setSuspended(active);
     const selected = String(context.instrument || '').replace(/^stock:us:/i, '').replace(/^us/i, '').toUpperCase();
     const current = String(currentStockSymbol || '').replace(/^stock:us:/i, '').replace(/^us/i, '').toUpperCase();
     if (active && selected === current) return;
@@ -7529,6 +7560,11 @@ function bindStockKlineWorkspaceLifecycle() {
     stockKlineController?.abort();
     window.MoneyLiveKline?.stop();
     if (!active) window.MoneyStockKlinePrefetch?.invalidate();
+  });
+  window.addEventListener('mm-tab-context', event => {
+    const active = event.detail?.tab === 'stocks' && event.detail.market === 'stocks'
+      && ['stock-quotes', 'radar'].includes(activeWorkspaceId);
+    setSuspended(active);
   });
 }
 bindStockKlineWorkspaceLifecycle();
@@ -7547,6 +7583,7 @@ function loadStockKline(symbol, name, apiSymbol, options = {}) {
   return runStockKlineSingleFlight(key, () => performStockKlineLoad(symbol, name, apiSymbol, options));
 }
 async function performStockKlineLoad(symbol, name, apiSymbol, options = {}) {
+  if (window.mmStockKlineSuspended) return;
   const live = options.live === true;
   if (live && (stockChartAsOf || stockChartIntradayDate || stockChartReplayIndex < stockChartKlines.length - 1 || window.stockMoneyKLine?.timer)) return;
   if (!live) {
@@ -7715,7 +7752,7 @@ function stockChartKlinesTime(bar) {
   return formatStockKlineTime(value);
 }
 function drawStockKline(canvas, klines) {
-  if (document.hidden) return;
+  if (document.hidden || window.mmStockKlineSuspended) return;
   if (!canvas || !window.MoneyChartAnalysis) return;
   const fullKlines = Array.isArray(klines) ? klines : [];
   const visibleCount = stockChartReplayIndex >= 0 ? Math.min(fullKlines.length, stockChartReplayIndex + 1) : fullKlines.length;
