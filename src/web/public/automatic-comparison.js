@@ -2,6 +2,8 @@
   'use strict';
   const names = { stocks:'股票',options:'期权',crypto:'虚拟币',prediction:'预测市场' };
   const modelSources = { 'random-free':'目录随机抽选后冻结', fixed:'手动指定后冻结', unknown:'历史来源未记录（不推断）' };
+  const timelineStages = { schedule:'调度', budget:'额度', quote:'报价', snapshot:'快照', model:'模型', risk:'风控', orders:'模拟订单' };
+  const timelineStatuses = { started:'处理中', passed:'已完成', blocked:'受阻', failed:'失败', skipped:'跳过' };
   let controller, version = 0;
   const escape = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
   function headers() {
@@ -27,6 +29,10 @@
       if (!res.ok || !payload.success) throw new Error(payload.reason || '自动对照状态不可用');
       const state = payload.data, group = state.groups.find(row => row.market === market), history = state.history.filter(row => row.market === market);
       const latest = history[0];
+      const currentTimeline = payload.timeline?.[market];
+      const timelineEvents = currentTimeline?.latest?.events || [];
+      const latestPassed = timelineEvents.filter(row => row.status === 'passed').at(-1);
+      const activeStage = timelineEvents.at(-1);
       const evidence = latest?.id && payload.diagnostics?.[market]?.roundId === latest.id ? payload.diagnostics[market] : null;
       const resetDay = /^\d{4}-\d{2}-\d{2}$/.test(String(payload.budget?.day || '')) ? new Date(`${payload.budget.day}T00:00:00.000Z`) : null;
       const reset = resetDay && Number.isFinite(resetDay.getTime()) && resetDay.toISOString().slice(0,10) === payload.budget.day ? new Date(resetDay.getTime()+86400000).toISOString().slice(0,10)+' 00:00 UTC' : null;
@@ -48,11 +54,12 @@
         const stage=evidence[key] || {}, stateLabel=({recorded:'有记录',failed:'未通过',unknown:'未知'})[stage.status] || '未知';
         return `<li><strong>${label} · ${stateLabel}</strong><span>${escape(stage.reason || '阶段证据未记录')}${Number.isSafeInteger(stage.count) ? ` · ${stage.count} 项` : ''}</span></li>`;
       }).join('') : '';
-      const renderRounds = rows => rows.map(row => `<li><time>${escape(row.at)}</time><strong>${escape(row.instrument)}</strong><span class="mm-auto-round-state">${escape({running:'执行中',completed:'已记录',waiting:'等待',failed:'失败',cancelled:'已取消'}[row.status] || row.status)}</span><span class="mm-auto-round-reason">${escape(row.reason || '—')}</span></li>`).join('');
+      const renderRounds = rows => rows.map(row => `<li><time>${escape(row.at)}</time><strong>${escape(row.instrument)}</strong><span class="mm-auto-round-state">${escape({running:'执行中',completed:'已记录',waiting:'等待',failed:'失败',cancelled:'已取消'}[row.status] || row.status)}</span><span class="mm-auto-round-reason">${escape(row.reason || '—')}</span><details data-round="${escape(row.id)}"><summary>轮次时间线</summary><div role="status" aria-live="polite"></div></details></li>`).join('');
       panel.innerHTML = `<header class="mm-auto-head"><div><h3>${escape(names[market])} · 自动前向对照</h3><p>三个独立账户各 1000 虚拟 USD；AI 评审不交易、不参与收益排名。</p></div><span class="mm-auto-badge">${state.enabled ? '调度已启用' : '调度已关闭'}</span></header>
         <div class="mm-auto-settings"><label>模型选择 <select data-model-selection><option value="random-free">随机选择免费模型并冻结本组</option><option value="fixed">手动指定具体模型 ID</option></select></label>
         <label data-fixed-model-row hidden>固定模型 ID <input type="text" data-fixed-model maxlength="160" value="${escape(group?.model || '')}" placeholder="例如 provider/model:free" autocomplete="off"></label></div>
         <div class="mm-auto-summary"><span>全局调度：${state.enabled ? '已启用' : '关闭'}</span><span>每小时最多一轮</span><span>UTC 共享剩余额度 ${escape(payload.budget.remaining)}/24</span></div>
+        ${currentTimeline ? `<p class="mm-auto-round-reason">最近完成阶段 ${escape(timelineStages[latestPassed?.stage] || '未知')} · 最近阶段 ${escape(timelineStages[activeStage?.stage] || '未知')}${activeStage ? ` ${escape(timelineStatuses[activeStage.status] || '未知')} · ${escape(activeStage.reason)}` : ''} · 最早可检查 ${escape(currentTimeline.earliestAt || '未知')} · ${escape(currentTimeline.reason)}</p>` : ''}
         <div class="mm-auto-actions">
         <button type="button" class="tab" data-global>${state.enabled ? '暂停全部对照' : '启用整点调度'}</button><button type="button" class="tab" data-rebuild>${group ? '按当前自选重建' : '冻结当前自选建立对照'}</button>
         ${group ? `<button type="button" class="tab" data-pause>${group.paused ? '恢复此市场' : '暂停此市场'}</button><button type="button" class="tab" data-report>比较三个账户</button>` : ''}<button type="button" class="tab" data-refresh>刷新状态</button></div>
@@ -62,6 +69,41 @@
         <details class="mm-auto-notes"><summary>查看对照规则与额度说明</summary><p>持有基准只计算。现有自主跑单不受本开关影响。随机只在建组时发生：从 OpenRouter 当前免费文本模型目录选一个具体模型并冻结，三账户共用；目录不可用时不建组。恢复后最早下个整点；来源过期或能力不足整轮等待，不调用模型。低于20笔平仓不提供可靠胜率或排名。失败请求不退还额度。</p></details>
         <div data-auto-status role="status" aria-live="polite"></div><section class="mm-auto-history" aria-label="轮次记录"><h4>最近轮次</h4><ol>${renderRounds(history.slice(0,5)) || '<li>暂无轮次记录</li>'}</ol>${history.length > 5 ? `<details data-history-details><summary>查看其余 ${history.length - 5} 条已保存记录</summary><ol>${renderRounds(history.slice(5))}</ol></details>` : ''}</section>`;
       const status = panel.querySelector('[data-auto-status]');
+      const appendEvidenceLink = (result, url, label) => {
+        if (typeof url !== 'string' || !/^\/api\/(?:ai-runners\/comparisons\/|paper\/execution-evidence\?)/.test(url)) return;
+        const a = document.createElement('a'); a.href = url; a.textContent = label; a.target = '_blank'; a.rel = 'noopener noreferrer';
+        const line = document.createElement('p'); line.append(a); result.append(line);
+      };
+      panel.querySelectorAll('details[data-round]').forEach(detail => detail.addEventListener('toggle', async () => {
+        if (!detail.open || detail.dataset.loaded || seq !== version || !visible()) return;
+        const result = detail.querySelector('[role="status"]');
+        result.textContent = '正在读取本轮证据…';
+        detail.dataset.loaded = 'loading';
+        try {
+          const params = new URLSearchParams({ market, id: detail.dataset.round });
+          const response = await fetch('/api/ai-runners/comparisons/automatic/timeline?' + params, { cache:'no-store', signal:controller.signal });
+          const body = await response.json();
+          if (seq !== version || !visible()) return;
+          if (!response.ok || !body.success) throw Error(body.reason || '轮次证据不可用');
+          const list = document.createElement('ul');
+          const events = body.data.events || [];
+          const recorded = new Set(events.map(row => row.stage));
+          for (const row of events) {
+            const li = document.createElement('li');
+            li.textContent = `${row.at} · ${timelineStages[row.stage]} · ${timelineStatuses[row.status]} · ${row.reason}`;
+            list.append(li);
+          }
+          result.replaceChildren(list);
+          const missing = Object.entries(timelineStages).filter(([stage]) => !recorded.has(stage)).map(([, label]) => label);
+          if (missing.length) { const note = document.createElement('p'); note.textContent = '证据未知 · ' + missing.join('、'); result.append(note); }
+          appendEvidenceLink(result, body.data.replayUrl, '查看共同快照与决策');
+          for (const fill of body.data.fills || []) appendEvidenceLink(result, fill.url, '已核验模拟成交 · ' + fill.orderId);
+          detail.dataset.loaded = 'true';
+        } catch (error) {
+          delete detail.dataset.loaded;
+          if (seq === version && visible() && error.name !== 'AbortError') result.textContent = `${error.message}，可收起后重新打开。`;
+        }
+      }));
       const modelSelection=panel.querySelector('[data-model-selection]'),fixedModelRow=panel.querySelector('[data-fixed-model-row]');
       modelSelection.value='random-free';fixedModelRow.hidden=true;
       modelSelection.onchange=()=>{fixedModelRow.hidden=modelSelection.value!=='fixed';};

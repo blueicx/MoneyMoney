@@ -20,7 +20,7 @@ export const CRYPTO_KLINE_PERIODS: Record<string, { label: string; interval: str
   '1w': { label: '1周', interval: '1w' },
 };
 
-type BinanceKlineInput = { symbol?: string; period?: string; limit?: number; startTime?: number; endTime?: number };
+type BinanceKlineInput = { symbol?: string; period?: string; limit?: number; startTime?: number; endTime?: number; preserveBoundedEmpty?: boolean };
 type FetchLike = typeof fetch;
 
 function normalizeSymbol(value: string): string {
@@ -68,7 +68,9 @@ export function createBinanceKlineAdapter(options: { fetchImpl?: FetchLike; base
       if (hasStart && hasEnd) { query.set('startTime', String(source.startTime)); query.set('endTime', String(source.endTime)); }
       const response = await fetchImpl(`${baseUrl}/api/v3/klines?${query.toString()}`, { signal });
       if (!response.ok) throw new Error(`Binance API failed with status: ${response.status}`);
-      const bars = normalizeBinanceKlines(await response.json());
+      const payload:unknown = await response.json();
+      if (source.preserveBoundedEmpty === true && hasStart && hasEnd && Array.isArray(payload) && payload.length === 0) return [];
+      const bars = normalizeBinanceKlines(payload);
       if (!bars.length) throw new Error('Binance returned no historical bars');
       return bars;
     },

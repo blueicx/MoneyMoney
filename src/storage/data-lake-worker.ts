@@ -125,8 +125,13 @@ export class DataLakeBackfillWorker {
     const to = Date.parse(job.to);
     const inRange=(time:number)=>time>=from&&(job.id.startsWith('backfill_plan_')?time<to:time<=to);
     const aggregateDays = job.market === 'stocks' ? STOCK_KLINE_PERIODS[job.timeframe]?.aggregateDays : undefined;
-    const snapshot = await adapter.fetch({ symbol: job.instrument, period: job.timeframe, ...(!aggregateDays ? { startTime: from, endTime: to, ...(job.market==='crypto'?{limit:1000}:{}) } : {}) });
+    const preserveEmpty=provider?.id==='binance-crypto-bars'&&job.market==='crypto'&&job.dataset==='bars'
+      &&job.id.startsWith('backfill_plan_')&&/^[A-Z0-9]{5,30}$/.test(job.instrument);
+    const snapshot = await adapter.fetch({ symbol: job.instrument, period: job.timeframe, ...(!aggregateDays ? { startTime: from, endTime: to, ...(job.market==='crypto'?{limit:1000}:{}) } : {}),...(preserveEmpty?{preserveBoundedEmpty:true}:{}) });
     if (!canPublish()) throw new Error('任务已暂停、取消或租约已失效');
+    if(preserveEmpty&&snapshot.status==='live'&&!snapshot.error&&Array.isArray(snapshot.data)&&snapshot.data.length===0){
+      try{this.catalog.recordEmptyBackfill(job,snapshot.source,snapshot.fetchedAt);}catch{/* Keep the normal no-data outcome even if the receipt cannot be stored. */}
+    }
     const historyData = snapshot.data && !Array.isArray(snapshot.data) ? snapshot.data as YahooStockHistory : null;
     const sourceBars = Array.isArray(snapshot.data) ? snapshot.data as BackfillBar[] : historyData?.bars || [];
     const corporateActions = (historyData?.corporateActions || []) as YahooCorporateAction[];

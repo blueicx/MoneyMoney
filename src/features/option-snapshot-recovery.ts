@@ -10,6 +10,7 @@ const backupPattern=/^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$/;
 type Input={market:string;instrument:string;snapshotId:string;backupId:string};
 type OperationInput={market:string;instrument:string;operationId:string;action:'finalize'|'rollback'};
 type RecoveryState=Pick<SQLiteStateStore,'transaction'|'appendAudit'|'getAudit'|'acquireLease'|'releaseLease'|'refreshLease'>;
+type ResearchImpact = {projectId:string;title:string;version:number;linkIds:string[];conclusionIds:string[]};
 /** Exact single-file recovery. Does not restore databases, rewrite catalog identities, or use upstream requests. */
 export class OptionSnapshotRecovery {
  private journal:OptionRecoveryJournal;
@@ -46,7 +47,14 @@ export class OptionSnapshotRecovery {
   if(!Number.isSafeInteger(at))throw Error('预览时间无效');const c=this.inspect(input),expiresAt=at+300000;
   const proof={...input,previewedAt:at,expiresAt,beforeHash:c.beforeHash,candidateHash:c.candidateHash,manifestHash:c.manifestHash,recordHash:sha(JSON.stringify(c.record))};
   return {...input,previewedAt:at,expiresAt,beforeHash:c.beforeHash,candidateHash:c.candidateHash,contentHash:c.record.contentHash,bytes:c.candidate.length,hash:sha(JSON.stringify(proof)),
+   targetFile:c.relative,impact:{tradeDate:String(c.record.tradeDate),fetchedAt:String(c.record.fetchedAt),scope:'single-snapshot' as const},
    reason:'只预览此快照的已核验副本；确认前重新校验，保留损坏原件，不还原数据库或其他文件'};
+ }
+ previewWithResearch(input:Input,find:(snapshotId:string,contentHash:string)=>ResearchImpact[]){
+  const result=this.preview(input);
+  let research:ResearchImpact[]|null=null;
+  try{research=find(result.snapshotId,result.contentHash);}catch{/* The safe repair plan remains usable if lineage is unavailable. */}
+  return {...result,research};
  }
  confirm(input:Input&{hash:string;previewedAt:number}){
   this.scope(input.market,input.instrument);

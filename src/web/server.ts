@@ -241,6 +241,7 @@ import { formatTelegramComparisonSummary } from '../features/telegram-comparison
 import { formatTelegramRunnerWhy } from '../features/telegram-runner-why';
 import { createAiRunnerComparison, getAiRunnerComparison, validateAiRunnerComparison, validateScheduledAiRunnerComparison, buildAiRunnerComparisonSample, saveAiRunnerComparisonSample, listAiRunnerComparisonSamples, replayAiRunnerComparisonSample, type AiRunnerComparisonSample } from '../features/ai-runner-comparison-group';
 import { summarizeComparisonEvidence } from '../features/automatic-comparison-diagnostics';
+import { ComparisonStageJournal, nextComparisonCheck } from '../features/comparison-stage-journal';
 import { portfolioAttribution, aiRunnerPortfolioAttribution, aiRunnerSelectionAttribution } from '../features/portfolio-attribution';
 import { getFundingCarryRadar } from '../features/funding-carry';
 import { getOrderFlowLiquidityRadar } from '../features/order-flow-liquidity';
@@ -582,6 +583,7 @@ const researchProjects=new ResearchProjectStore(stateStore,createProjectReferenc
   study:id=>{if(/^psim_[a-f0-9]{64}$/.test(id))return portfolioSimulationStore.reference(id);if(/^blind_[a-f0-9]{64}$/.test(id))return blindSessionStore.reference(id);if(/^aif_[a-f0-9]{64}$/.test(id))return aiForecastLab.reference(id);return null;},
   evidence:id=>decisionIntelligenceStore.getEvidence(id),verifyEvidence:verifyEvidenceSnapshotHash,
   partition:id=>dataLakeCatalog.listPartitions().find(row=>row.id===id)||null,experiment:id=>researchRepository.getExperiment(id),
+  optionSnapshot:id=>dataLakeCatalog.optionSnapshotReference(id),
   decision:id=>decisionIntelligenceStore.getDecision(id),signal:id=>decisionIntelligenceStore.getSignalOutcome(id),
   revisions:market=>dataLakeCatalog.listRevisions(market),partitions:()=>dataLakeCatalog.listPartitions(),
   strategy:id=>{try{return strategyCandidateRegistry.get(id);}catch{return null;}},task:id=>researchRepository.getJob(id),
@@ -606,7 +608,8 @@ app.use('/api/private-research',createResearchCollaboratorRouter(researchCollabo
 registerAuthRoutes(app);
 registerApiAuthProtection(app);
 app.use('/api/research/collaboration',createResearchCollaborationAdminRouter({adminOnly,csrfValid:verifyCsrfRequest,accounts:researchCollaborators,space:privateResearchSpace,projects:researchProjects}));
-app.use('/api/data',createDataAssetRouter(new DataAssetService(dataLakeCatalog,stateStore,dataLakeWorker),new OptionSnapshotRecovery(DATA_ROOT,dataLakeCatalog,stateStore)));
+app.use('/api/data',createDataAssetRouter(new DataAssetService(dataLakeCatalog,stateStore,dataLakeWorker),new OptionSnapshotRecovery(DATA_ROOT,dataLakeCatalog,stateStore),
+  (id,hash)=>researchProjects.optionSnapshotImpact(id,hash)));
 app.use('/api/research/options-surface',createOptionsSurfaceRouter({list:input=>dataLakeCatalog.listOptionSnapshots(input).flatMap(row=>{
   const underlyingMarket=row.underlyingMarket;
   if(underlyingMarket!=='stocks'&&underlyingMarket!=='crypto')return [];
@@ -9828,7 +9831,58 @@ import {fetchRandomOpenRouterFreeModel} from '../features/openrouter-random-mode
 import {resolveDefaultComparisonPool} from '../features/ai-comparison-default-pools';
 const comparisonModelBudget=new ComparisonModelBudget(stateStore);
 const comparisonScheduler=new ComparisonScheduler(stateStore);
+const comparisonStages = new ComparisonStageJournal(stateStore);
+
+function isComparisonOrderReference(value: unknown): value is Pick<AiRunnerDecisionRecord, 'id' | 'orderId' | 'market' | 'instrument' | 'snapshotHash'> {
+  if (!value || typeof value !== 'object') return false;
+  const row = value as Partial<AiRunnerDecisionRecord>;
+  return typeof row.id === 'string' && typeof row.orderId === 'string' && typeof row.snapshotHash === 'string'
+    && typeof row.instrument === 'string' && COMPARISON_MARKETS.includes(row.market as ComparisonMarket);
+}
+
+function comparisonRoundEvidence(round: AutomaticComparisonRound) {
+  const stageData = comparisonStages.read(round);
+  let replayUrl: string | null = null;
+  const fills: Array<{ orderId: string; url: string }> = [];
+  try {
+    const { sample } = replayAiRunnerComparisonSample(round.groupId, round.id);
+    if (sample.groupId !== round.groupId || sample.id !== round.id || sample.snapshots.length !== 1) return { ...stageData, replayUrl, fills };
+    const [snapshot] = sample.snapshots;
+    if (snapshot.market !== round.market || snapshot.instrument !== round.instrument) return { ...stageData, replayUrl, fills };
+    replayUrl = `/api/ai-runners/comparisons/${encodeURIComponent(round.groupId)}/samples/${encodeURIComponent(round.id)}/replay`;
+    const candidates = (sample.results || []).filter(isComparisonOrderReference).filter(row => row.orderId && row.market === round.market
+      && row.instrument === round.instrument && row.snapshotHash === snapshot.snapshotHash);
+    if (candidates.length) {
+      const ledger = unifiedPaperLedgerStore.get();
+      for (const row of candidates.slice(0, 3)) {
+        const signal = runnerExecutionEvidence.signal(row.id);
+        if (!signal || !row.orderId || row.snapshotHash !== snapshot.snapshotHash) continue;
+        const query = { market: row.market, instrument: signal.instrument, accountId: signal.accountId,
+          orderId: row.orderId, signalId: row.id, snapshotId: 'rs_' + row.snapshotHash };
+        if (runnerExecutionEvidence.executionForOrder(ledger, query))
+          fills.push({ orderId: row.orderId, url: '/api/paper/execution-evidence?' + new URLSearchParams(query) });
+      }
+    }
+  } catch { /* Old or currently unverified evidence remains unknown. */ }
+  return { ...stageData, replayUrl, fills };
+}
+
+app.get('/api/ai-runners/comparisons/automatic/timeline', (req, res) => {
+  res.setHeader('Cache-Control', 'private, no-store');
+  if (!adminOnly(req, res)) return;
+  const { market, id } = req.query;
+  if (typeof market !== 'string' || !COMPARISON_MARKETS.includes(market as ComparisonMarket)
+    || typeof id !== 'string' || !/^[\w:-]{1,160}$/.test(id) || Object.keys(req.query).length !== 2)
+    return res.status(400).json({ success: false, reason: '需要明确的市场和轮次身份' });
+  try {
+    const round = comparisonScheduler.list().history.find(entry => entry.market === market && entry.id === id);
+    if (!round) return res.status(404).json({ success: false, reason: '当前市场中没有这条保存的轮次' });
+    return res.json({ success: true, data: comparisonRoundEvidence(round) });
+  } catch { return res.status(503).json({ success: false, reason: '轮次证据暂不可读' }); }
+});
+
 app.get('/api/ai-runners/comparisons/automatic',(req,res)=>{
+  res.setHeader('Cache-Control', 'private, no-store');
   if(!adminOnly(req,res))return;
   try{const data=comparisonScheduler.list();
     const diagnostics=Object.fromEntries(COMPARISON_MARKETS.flatMap(market=>{
@@ -9842,7 +9896,14 @@ app.get('/api/ai-runners/comparisons/automatic',(req,res)=>{
       }catch{issue='unverified';}
       return [[market,{roundId:round.id,...summarizeComparisonEvidence(round,sample,issue)}]];
     }));
-    res.json({success:true,data,diagnostics,budget:comparisonModelBudget.summary(),featureEnabled:config.aiPaperTradingEnabled,
+    const budget = comparisonModelBudget.summary(), featureEnabled = config.aiPaperTradingEnabled;
+    const timeline = Object.fromEntries(COMPARISON_MARKETS.map(market => {
+      const group = data.groups.find(entry => entry.market === market);
+      const round = group && data.history.find(entry => entry.market === market && entry.groupId === group.groupId && entry.generation === group.generation);
+      return [market, { roundId: round?.id ?? null, latest: round ? comparisonStages.read(round) : null,
+        ...nextComparisonCheck({ state: data, group, featureEnabled, budget, now: Date.now() }) }];
+    }));
+    res.json({success:true,data,diagnostics,budget,featureEnabled,timeline,
     reason:'独立对照调度；每小时全局最多一轮。现有自主跑单不受此开关或额度影响。'});}
   catch(error:any){res.status(503).json({success:false,reason:error.message});}
 });
@@ -10007,6 +10068,9 @@ app.get('/api/ai-runners/comparisons/:id/samples/:sample/replay', (req,res) => {
 });
 async function runControlledComparison(groupId:string,key:string,scheduled?:AutomaticComparisonRound){
   let activatedIds: string[] = [];
+  const observe = (event: Parameters<ComparisonStageJournal['record']>[1]) => {
+    if (scheduled) comparisonStages.record(scheduled, event);
+  };
   try {
     if(!config.aiPaperTradingEnabled)throw new Error('AI模拟能力关闭');
     const group=getAiRunnerComparison(groupId);if(!group)throw new Error('对照实验不存在');
@@ -10027,29 +10091,45 @@ async function runControlledComparison(groupId:string,key:string,scheduled?:Auto
       const primary=getAiRunners().find(row=>row.id===group.runnerIds[0])!;
       const refs=scheduled?primary.universe!.instruments.filter(ref=>ref.symbolOrMarketId===scheduled.instrument):primary.universe!.instruments;
       if(!refs.length)throw new Error('冻结标的身份不匹配');
-      const inputs=[];for(const ref of refs)inputs.push(await loadAiRunnerInstrumentSnapshot(primary,ref));
+      observe({ stage: 'quote', status: 'started', reason: '正在读取共用行情和盘口' });
+      const inputs=[];try{for(const ref of refs)inputs.push(await loadAiRunnerInstrumentSnapshot(primary,ref));}
+      catch(error){observe({stage:'quote',status:'failed',reason:'共用行情读取失败'});throw error;}
+      observe({ stage: 'snapshot', status: 'started', reason: '核对并保存共同观察快照' });
       const sample=buildAiRunnerComparisonSample(group,key,new Date().toISOString(),inputs);
       saveAiRunnerComparisonSample(group.id,sample);
+      observe({ stage: 'snapshot', status: 'passed', reason: '共同观察快照已保存' });
       guard();
       if(scheduled){
         const runtime=getAiRuntimeConfig('openrouter');
-        if(!runtime.configured)throw new Error('模型未配置；整轮等待，未调用模型或执行规则订单');
-        if(scheduled.market==='prediction')throw new Error('当前跑单快照未保存已核验的双边YES/NO合约及官方结算规则；整轮等待，不以概率或互补价格代替');
-        if(inputs.some(input=>input.market!==scheduled.market||!input.quote||!evaluateRunnerQuoteGate(primary.policy,input.quote).allowed))throw new Error(inputs.find(input=>!input.quote||!evaluateRunnerQuoteGate(primary.policy,input.quote).allowed)?.reason || '共享报价未达身份或新鲜度门槛；整轮等待');
+        if(!runtime.configured){observe({stage:'model',status:'blocked',reason:'模型未配置'});throw new Error('模型未配置；整轮等待，未调用模型或执行规则订单');}
+        if(scheduled.market==='prediction'){observe({stage:'quote',status:'blocked',reason:'缺少已核验的双边报价及官方结算规则'});throw new Error('当前跑单快照未保存已核验的双边YES/NO合约及官方结算规则；整轮等待，不以概率或互补价格代替');}
+        if(inputs.some(input=>input.market!==scheduled.market||!input.quote||!evaluateRunnerQuoteGate(primary.policy,input.quote).allowed)){
+          observe({stage:'quote',status:'blocked',reason:'报价身份或新鲜度检查未通过'});
+          throw new Error(inputs.find(input=>!input.quote||!evaluateRunnerQuoteGate(primary.policy,input.quote).allowed)?.reason || '共享报价未达身份或新鲜度门槛；整轮等待');
+        }
+        observe({stage:'quote',status:'passed',reason:'共享双边报价通过本轮身份及新鲜度检查'});
         const aiArms=getAiRunners().filter(row=>group.runnerIds.includes(row.id)&&row.mode!=='rules');
         for(const arm of aiArms){
           const at=new Date(),trigger=evaluateAiRunnerTrigger(arm,true,at),allowance=isAiRunnerCallAllowed(arm,true,at);
-          if(!trigger.allowed||!allowance.allowed)throw new Error(trigger.reason||allowance.reason||'AI账户暂不可调用；整轮等待');
-          if(arm.model!==scheduled.model)throw new Error('冻结模型版本不匹配；整轮等待');
+          if(!trigger.allowed||!allowance.allowed){observe({stage:trigger.allowed?'budget':'model',status:'blocked',reason:trigger.allowed?'账户模型调用额度不足':'账户当前不满足调用条件'});throw new Error(trigger.reason||allowance.reason||'AI账户暂不可调用；整轮等待');}
+          if(arm.model!==scheduled.model){observe({stage:'model',status:'blocked',reason:'冻结模型版本不匹配'});throw new Error('冻结模型版本不匹配；整轮等待');}
         }
       }
       // Both AI arms each make one model request for their shared frozen snapshots.
       // Reserve the WHOLE round before activation; insufficient quota cannot run rules alone.
-      comparisonModelBudget.reserve(roundKey,2);
+      try{comparisonModelBudget.reserve(roundKey,2);}
+      catch(error){observe({stage:'budget',status:'blocked',reason:'共享额度预留失败'});throw error;}
+      observe({stage:'budget',status:'passed',reason:'已按规则预留两次共享模型额度'});
       activateAiRunnerComparison(group.id,group.runnerIds);
       activatedIds=group.runnerIds;
       try {
+        observe({stage:'model',status:'started',reason:'开始准备对照账户的模型及规则决策'});
         const prepared=[];for(const id of group.runnerIds){guard();prepared.push(await prepareAiRunnerTick(id,'ai-comparison:'+group.id+':'+key+':'+id,sample,roundKey,guard));}
+        if(scheduled)try{
+          const modelStatuses = prepared.flatMap(row=>row.records.map(record=>record.modelCallStatus));
+          const succeeded = modelStatuses.filter(status=>status==='success').length, failed = modelStatuses.filter(status=>status==='failed').length;
+          observe({stage:'model',status:failed?'failed':succeeded?'passed':'skipped',reason:`记录成功 ${succeeded}、失败 ${failed}、跳过 ${modelStatuses.filter(status=>status==='skipped').length}`});
+        }catch{/* Incomplete diagnostic observations cannot fail a prepared execution. */}
         return {sample,prepared};
       }catch(error){group.runnerIds.forEach(id=>pauseAiRunner(id,'对照准备失败，未提交成交'));throw error;}
     },({sample,prepared})=>{
@@ -10062,6 +10142,13 @@ async function runControlledComparison(groupId:string,key:string,scheduled?:Auto
       stateStore.appendAudit({id:crypto.randomUUID(),action:'ai_comparison_tick',detail:group.id+'；快照 '+sample.hash});
       return {sampleId:sample.id,snapshotHash:sample.hash,results,reason:validation.reason};
     });
+    if (scheduled && result.status !== 'busy') try {
+      const decisions = result.result.results.flatMap(row => row.decisions);
+      const checks = decisions.flatMap(row => row.riskChecks);
+      observe({stage:'risk',status:checks.length?checks.some(check=>!check.passed)?'blocked':'passed':'skipped',reason:checks.length?`保存 ${checks.length} 项检查，${checks.filter(check=>!check.passed).length} 项未通过`:'无已保存的风控检查'});
+      observe({stage:'orders',status:decisions.some(row=>row.orderId)?'passed':decisions.some(row=>row.action==='REJECTED')?'blocked':'skipped',
+        reason:decisions.some(row=>row.orderId)?'已保存模拟订单引用，成交证据需单独核对':'本轮无已保存的模拟订单引用'});
+    }catch{/* A legacy/replayed result may lack observation fields; preserve its scheduler outcome. */}
     return result;
   }catch(error){
     activatedIds.forEach(id=>pauseAiRunner(id,'对照轮次失败，未自动恢复'));
@@ -10899,6 +10986,7 @@ setInterval(()=>{
   if(!config.aiPaperTradingEnabled)return;
   void (async()=>{
     const round=comparisonScheduler.claim(crypto.randomUUID());if(!round)return;
+    comparisonStages.record(round, { stage: 'schedule', status: 'passed', reason: '全局调度取得本小时轮次及租约' });
     let lost=false;
     const heartbeat=setInterval(()=>{try{comparisonScheduler.heartbeat(round);}catch{lost=true;}},40000);heartbeat.unref();
     try{

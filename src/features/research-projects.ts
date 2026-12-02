@@ -50,6 +50,16 @@ export class ResearchProjectStore {
    return {id:p.id,type:'project',market:m,title:p.title,text,updatedAt:p.updatedAt,projectId:p.id,ownerAdmin:true};
   });
  }
+ optionSnapshotImpact(snapshotId:string,contentHash:string){
+  if(!/^option_snapshot_[a-f0-9]{24}$/.test(snapshotId)||!/^[a-f0-9]{64}$/.test(contentHash))throw Error('期权快照身份不可核验');
+  const exact=(ref:ProjectLink)=>ref.kind==='partition'&&ref.market==='options'&&ref.id===snapshotId&&ref.hash===contentHash;
+  return this.index('options').flatMap(id=>{
+   const p=this.read(id);if(p.market!=='options')throw Error('项目市场与目录不一致');
+   const linkIds=p.links.filter(exact).map(ref=>ref.linkId);
+   const conclusionIds=p.conclusions.filter(row=>row.references.some(exact)).map(row=>row.id);
+   return linkIds.length||conclusionIds.length?[{projectId:p.id,title:p.title,version:p.version,linkIds,conclusionIds}]:[];
+  });
+ }
  create(input:{market:string;title:string;question:string;hypothesis:string;counterEvidence:string;acceptance:string;templateRef?:string}) {
   if(!input||Object.keys(input).some(k=>!['market','title','question','hypothesis','counterEvidence','acceptance','templateRef'].includes(k)))throw Error('项目不接受额外业务配置');
   const m=market(input.market),at=this.clock();

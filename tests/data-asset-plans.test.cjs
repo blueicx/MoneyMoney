@@ -63,3 +63,47 @@ test('asset routes are private, no-store, scoped and never enqueue on GET or pre
   const serverSource=fs.readFileSync('src/web/server.ts','utf8');assert.ok(serverSource.indexOf('registerApiAuthProtection(app);')<serverSource.indexOf("app.use('/api/data',createDataAssetRouter"));
  }finally{if(server)await new Promise(r=>server.close(r));s.close();}
 });
+test('coverage calendar uses verified saved observations, isolates venues and preserves corrupt evidence without changing snapshots',async()=>{
+ const s=fixture();try{
+  const a=service(s),query={...scope,from:'2026-01-01',to:'2026-01-04'};
+  const partition=await s.catalog.stageBars({market:'stocks',dataset:'bars',instrument:'AAPL',timeframe:'1d',source:'isolated-history',publishedAt:'2026-01-03T00:00:00Z',rows:[{timestamp:'2026-01-02T00:00:00Z',open:10,high:12,low:9,close:11,volume:1}]});
+  assert.equal((await a.coverageCalendar(query)).days[1].status,'unknown','directory metadata does not prove a sample');
+  await s.catalog.queryBarsAsOf({market:'stocks',instrument:'AAPL',timeframe:'1d',asOf:'2026-01-04T00:00:00Z'});
+  const before=s.catalog.listSnapshots();
+  assert.equal(before.length,1);
+  const result=await a.coverageCalendar(query);
+  assert.deepEqual(result.days.map(day=>day.status),['closed','available','unknown']);
+  assert.equal(result.days[1].evidence[0].id,before[0].id);
+  assert.equal((await a.coverageCalendar({...query,instrument:'stock:hk:AAPL'})).days[1].status,'unknown');
+  fs.appendFileSync(partition.path,'invalid');
+  const corrupt=await a.coverageCalendar(query);
+  assert.equal(corrupt.unplacedEvidence[0].id,before[0].id);
+  assert.equal(corrupt.scanLimited,true);
+  assert.ok(!JSON.stringify(corrupt).includes(s.dir));
+  assert.deepEqual(s.catalog.listSnapshots(),before);
+ }finally{s.close();}
+});
+test('only confirmed no-row source receipts for the exact interval can appear as successful empty coverage',async()=>{
+ const s=fixture();try{
+  const {DataAssetService}=require('../src/features/data-assets');
+  const {createBinanceKlineAdapter}=require('../src/data/binance-kline-adapter');
+  const fetched=[];
+  const worker=new DataLakeBackfillWorker(s.catalog,{providers:[{id:'binance-crypto-bars',market:'crypto',datasets:['bars'],timeframes:['1d'],
+    createAdapter:()=>createBinanceKlineAdapter({fetchImpl:async(url)=>{fetched.push(url);return new Response('[]');}})}]});
+  s.catalog.registerInstrument({type:'crypto',venue:'binance',symbol:'ETHUSDT'});
+  const a=new DataAssetService(s.catalog,s.state,worker),query={market:'crypto',instrument:'crypto:binance:ETHUSDT',timeframe:'1d',from:'2026-01-02',to:'2026-01-03'};
+  const plan=a.preview({...query,from:query.from+'T00:00:00Z',to:query.to+'T00:00:00Z'});
+  assert.equal((await a.coverageCalendar(query)).days[0].status,'unknown');
+  assert.equal(fetched.length,0);
+  const job=a.confirm(plan.id,plan.hash);
+  await worker.runOnce();
+  assert.equal(fetched.length,1);
+  assert.equal(s.catalog.getBackfill(job.id).status,'failed','unchanged backfill status: no partition was committed');
+  const result=await a.coverageCalendar(query);
+  assert.equal(result.days[0].status,'source_empty');
+  assert.equal(result.days[0].evidence[0].id,job.id);
+  assert.equal((await a.coverageCalendar({...query,timeframe:'1h'})).days[0].status,'unknown');
+  assert.equal((await a.coverageCalendar({...query,from:'2026-01-03',to:'2026-01-04'})).days[0].status,'unknown');
+  assert.equal(fetched.length,1);
+ }finally{s.close();}
+});

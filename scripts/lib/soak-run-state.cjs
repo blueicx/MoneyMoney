@@ -18,9 +18,11 @@ function processIdentity(pid){
    return `linux:${fields[19]}`;
   }
   if(process.platform==='win32'){
-   const script=`$p=Get-CimInstance Win32_Process -Filter \"ProcessId = ${pid}\" -ErrorAction SilentlyContinue; if($p){$p.CreationDate.ToUniversalTime().ToString('o')}`;
-   const value=execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{encoding:'utf8',stdio:['ignore','pipe','ignore'],timeout:5000}).trim();
-   return value?`windows:${value}`:null;
+   // Get-Process reads the OS start time directly; WMI can be unavailable
+   // while the process is healthy. Keep the prior CIM microsecond precision.
+   const script=`$p=Get-Process -Id ${pid} -ErrorAction Stop; $p.StartTime.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.ffffff0Z',[Globalization.CultureInfo]::InvariantCulture)`;
+   const value=execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{encoding:'utf8',stdio:['ignore','pipe','ignore'],windowsHide:true,timeout:5000}).trim();
+   return /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}0Z$/.test(value)?`windows:${value}`:null;
   }
   const value=execFileSync('ps',['-p',String(pid),'-o','lstart='],{encoding:'utf8',stdio:['ignore','pipe','ignore'],timeout:3000}).trim();
   return value?`unix:${value}`:null;

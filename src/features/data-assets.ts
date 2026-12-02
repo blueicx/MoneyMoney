@@ -4,6 +4,7 @@ import type { SQLiteStateStore } from '../storage/sqlite-state';
 import type { DataLakeBackfillWorker } from '../storage/data-lake-worker';
 import type { MarketId } from './research-contracts';
 import { evaluateStorageCapacity } from '../storage/capacity-budget';
+import { buildCoverageCalendar, coverageWindow, type CoverageRecord, type EmptyInterval } from './market-coverage-calendar';
 
 type Scope = { market: string; instrument: string; timeframe: string };
 type CollectionInput = Scope & { from: string; to: string };
@@ -16,6 +17,11 @@ export interface CollectionPlan {
 const kinds = { stocks:'stock', options:'option', crypto:'crypto', prediction:'prediction' } as const;
 const intervals:Record<string,number> = { '1m':60000,'3m':180000,'5m':300000,'15m':900000,'30m':1800000,'1h':3600000,'4h':14400000,'1d':86400000,'1w':604800000 };
 const hashPlan = (plan:Omit<CollectionPlan,'hash'|'jobId'>) => createHash('sha256').update(JSON.stringify(plan)).digest('hex');
+const dayFromStoredTimestamp = (value:unknown) => {
+  const raw=String(value??'');
+  const at=value instanceof Date?value.getTime():Date.parse(/^\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:\.\d{1,3})?$/.test(raw)?raw.replace(' ','T')+'Z':raw);
+  return Number.isFinite(at)?new Date(at).toISOString().slice(0,10):null;
+};
 
 /** Preview metadata only; execution and checkpoints remain in the existing backfill catalog. */
 export class DataAssetService {
@@ -44,6 +50,60 @@ export class DataAssetService {
     const states=coverage.map(row=>row.dataStatus);
     const dataStatus=discrepancies.length || states.includes('partial')?'partial':states.includes('unavailable')?'unavailable':coverage.length?'historical':'empty';
     return {success:true,market:ref.market,instrument:ref.instrument,dataStatus,source:'本地数据湖已登记分区',updatedAt:new Date(this.now()).toISOString(),reason:coverage.length?'覆盖范围不代表区间连续或文件可用；缺口未插值补齐':'当前身份与周期没有可明确关联的分区；不同交易场所或有歧义的旧记录不合并',evidenceRefs:[...partitions.map(p=>p.id),...optionSnapshots.map(p=>p.id)],data:{coverage,partitions,optionSnapshots,discrepancies,revisions:ownsLegacySymbol?this.catalog.listRevisions(ref.market).filter(row=>row.instrument===ref.symbol&&row.timeframe===scope.timeframe):[],providers:this.catalog.listProviderContracts(ref.market),capacity:{usageBytes:diagnostics.usageBytes,quotaBytes:diagnostics.quotaBytes,quotaState:diagnostics.quotaState},collectionCapabilities:this.worker.capabilities().filter(p=>p.market===ref.market)}};
+  }
+
+  async coverageCalendar(input:CollectionInput) {
+    const ref=this.identity(input), {start,end}=coverageWindow(input.from,input.to);
+    const isChain=ref.market==='options'&&input.timeframe==='snapshot';
+    if(isChain?!/^option:(cboe:[A-Z0-9.]+|deribit:(BTC|ETH))$/.test(ref.instrument):!Object.hasOwn(intervals,input.timeframe))
+      throw Error('当前身份或周期不支持覆盖日历');
+    const records:CoverageRecord[]=[],unplacedEvidence:Array<{id:string;source:string;state:'unverifiable'}>=[];
+    let emptyIntervals:EmptyInterval[]=[];
+    let scanLimited=false;
+    const scope={market:ref.market,instrument:ref.instrument,timeframe:input.timeframe,from:input.from,to:input.to};
+    if(isChain){
+      const outcome=this.catalog.optionCalendarEvidence(ref.instrument,input.from,input.to);
+      records.push(...outcome.records);scanLimited=outcome.scanLimited;
+    }else{
+      let legacy=false;
+      try { legacy=this.catalog.resolveInstrument(ref.market,ref.symbol)?.id===ref.instrument; }catch{/* No ambiguous aliases. */}
+      const limit=8;
+      const symbols=legacy&&ref.symbol!==ref.instrument?[ref.symbol,ref.instrument]:[ref.instrument];
+      if(ref.market==='crypto'&&ref.venue==='binance'&&legacy){
+        const receipts=this.catalog.listEmptyBackfillReceipts(ref.symbol,input.timeframe,new Date(start).toISOString(),new Date(end).toISOString());
+        emptyIntervals=receipts.slice(0,64);scanLimited=receipts.length>64;
+      }
+      const snapshots=symbols.flatMap(instrument=>this.catalog.listSnapshots({market:ref.market,instrument,
+        timeframe:input.timeframe,asOfFrom:new Date(start).toISOString(),limit:limit+1}))
+        .sort((a,b)=>b.asOf.localeCompare(a.asOf)||a.id.localeCompare(b.id));
+      scanLimited=scanLimited||snapshots.length>limit;
+      for(const snapshot of snapshots.slice(0,limit)){
+        const source=snapshot.source||'已保存行情';
+        try{
+          const loaded=await this.catalog.readSnapshotBarsExact(snapshot,{maxRows:20_000,maxFileBytes:8*1024*1024});
+          if(loaded.dataStatus!=='historical')throw Error('没有可核验的快照行');
+          const days=new Set(loaded.rows.map(row=>dayFromStoredTimestamp(row.timestamp)));
+          if(days.delete(null))scanLimited=true;
+          const state=this.catalog.allSnapshotPartitionsRevised(snapshot)?'stale':'available';
+          for(const day of days)if(day&&day>=input.from&&day<input.to)records.push({day,state,id:snapshot.id,source});
+        }catch{
+          scanLimited=true;
+          unplacedEvidence.push({id:snapshot.id,source,state:'unverifiable'});
+        }
+      }
+      const discrepancies=symbols.flatMap(instrument=>this.catalog.listDiscrepancies(ref.market,instrument,{timeframe:input.timeframe,limit:65}))
+        .sort((a,b)=>b.createdAt.localeCompare(a.createdAt)||a.id.localeCompare(b.id));
+      if(discrepancies.length>64)scanLimited=true;
+      for(const conflict of discrepancies.slice(0,64)){
+        if(conflict.evidence.length>1000)scanLimited=true;
+        const days=new Set(conflict.evidence.slice(0,1000).map(row=>dayFromStoredTimestamp(row.timestamp)));
+        for(const day of days)if(day&&day>=input.from&&day<input.to)records.push({day,id:conflict.id,source:conflict.sourceA+' / '+conflict.sourceB,state:'conflict'});
+      }
+    }
+    // Legacy backfill failures and general source health checks don't prove a
+    // successful empty response for this exact instrument and interval.
+    return {...buildCoverageCalendar(scope,{records,emptyIntervals,scanLimited,completeThrough:this.now()}),
+      unplacedEvidence,reason:'仅统计已核验的保存证据；有样本不等于全天连续。目录登记或失败任务不证明成功空响应。'};
   }
 
   private capacity(bytes:number) {

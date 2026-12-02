@@ -5,12 +5,16 @@ process.env.MONEYMONEY_DATA_DIR=dir;
 const {dataLakeCatalog}=require('../dist/storage/data-lake'),{stateStore}=require('../dist/storage/sqlite-state');
 const {createAiRunner,getAiRunners}=require('../dist/features/ai-paper-runner');
 const {createAiRunnerComparison,buildAiRunnerComparisonSample,saveAiRunnerComparisonSample}=require('../dist/features/ai-runner-comparison-group');
+const {ComparisonStageJournal}=require('../dist/features/comparison-stage-journal');
 for(const symbol of ['AAPL','MU','SPY','MSFT','NVDA'])dataLakeCatalog.registerInstrument({type:'stock',venue:'us',symbol});
 dataLakeCatalog.registerInstrument({type:'crypto',venue:'binance',symbol:'BTCUSDT'});
 dataLakeCatalog.registerInstrument({type:'option',venue:'cboe',symbol:'AAPL:20261016:C:100'});
 const sentinel=createAiRunner('Stocks','MU','Existing isolated runner',1000,{}, {mode:'ai-autonomous-paper',startPaused:true});
 const before=JSON.stringify(getAiRunners().find(row=>row.id===sentinel.id));
 const savedGroup=createAiRunnerComparison('Stocks','AAPL','Saved evidence fixture',1000,{}, {seed:42,model:'fixture/recorded-model'});
+const hour=Math.floor(Date.parse('2026-10-28T12:00:00.000Z')/3_600_000);
+const fixtureRound={id:'fixture-round',hour,generation:1,market:'stocks',groupId:savedGroup.id,instrument:'AAPL',at:'2026-10-28T12:00:00.000Z',status:'completed'};
+assert.ok(new ComparisonStageJournal(stateStore,()=>hour*3_600_000+1000).record(fixtureRound,{stage:'snapshot',status:'passed',reason:'隔离共同快照记录'}));
 const savedSample=buildAiRunnerComparisonSample(savedGroup,'fixture-round','2026-10-28T12:00:00.000Z',[{market:'stocks',instrument:'AAPL'}]);
 saveAiRunnerComparisonSample(savedGroup.id,{...savedSample,results:[{market:'stocks',instrument:'AAPL',snapshotHash:savedSample.snapshots[0].snapshotHash,modelCallStatus:'success',riskChecks:[{name:'quote-freshness',passed:true}],action:'NONE'}]});
 const brokenGroup=createAiRunnerComparison('Binance','BTCUSDT','Corrupt evidence fixture',1000,{}, {seed:42,model:'fixture/recorded-model'});
@@ -18,7 +22,7 @@ const brokenSample=buildAiRunnerComparisonSample(brokenGroup,'broken-round','202
 saveAiRunnerComparisonSample(brokenGroup.id,brokenSample);
 stateStore.set('ai-runner-comparison:'+brokenGroup.id+':samples',[{...brokenSample,snapshots:[{...brokenSample.snapshots[0],price:101}]}]);
 stateStore.set('ai-comparison-scheduler',{version:1,enabled:false,notBefore:0,lastHour:null,marketCursor:0,
- groups:[{market:'options',groupId:'legacy-options',model:'legacy/fixed-id',instruments:['ETH-30OCT26-2500-C'],excluded:[],paused:true,generation:1,cursor:0,createdAt:'2026-10-01T00:00:00.000Z'}],archived:[],history:[{id:'fixture-round',market:'stocks',groupId:savedGroup.id,instrument:'AAPL',at:'2026-10-28T12:00:00.000Z',status:'completed'},{id:'broken-round',market:'crypto',groupId:brokenGroup.id,instrument:'BTCUSDT',at:'2026-10-28T12:00:00.000Z',status:'waiting'},{id:'missing-round',market:'options',groupId:'legacy-options',instrument:'ETH-30OCT26-2500-C',at:'2026-10-28T12:00:00.000Z',status:'waiting'}]});
+ groups:[{market:'options',groupId:'legacy-options',model:'legacy/fixed-id',instruments:['ETH-30OCT26-2500-C'],excluded:[],paused:true,generation:1,cursor:0,createdAt:'2026-10-01T00:00:00.000Z'}],archived:[],history:[fixtureRound,{id:'broken-round',market:'crypto',groupId:brokenGroup.id,instrument:'BTCUSDT',at:'2026-10-28T12:00:00.000Z',status:'waiting'},{id:'missing-round',market:'options',groupId:'legacy-options',instrument:'ETH-30OCT26-2500-C',at:'2026-10-28T12:00:00.000Z',status:'waiting'}]});
 dataLakeCatalog.close();stateStore.close();
 const base='http://127.0.0.1:3198';
 const child=spawn(process.execPath,['dist/web/server.js'],{cwd:root,stdio:'ignore',env:{...process.env,MONEYMONEY_DATA_DIR:dir,APP_HOST:'127.0.0.1',APP_PORT:'3198',MONEYMONEY_LOGIN_USER:'smoke-owner',MONEYMONEY_LOGIN_PASS:'isolated-smoke-password',MONEYMONEY_JWT_SECRET:'isolated-auto-comparison-1234567890',TELEGRAM_NETWORK_ENABLED:'false',TELEGRAM_POLLING_ENABLED:'false',TELEGRAM_BOT_TOKEN:'',TELEGRAM_CHAT_ID:'',TELEGRAM_ALLOWED_CHAT_IDS:'',TELEGRAM_ADMIN_CHAT_IDS:'',OPENROUTER_API_KEY:'',GROQ_API_KEY:'',WECOM_WEBHOOK_URL:'',BARK_DEVICE_KEY:'',MONEYMONEY_DISCORD_WEBHOOK_URL:'',MONEYMONEY_LARK_WEBHOOK_URL:'',MONEYMONEY_JSON_WEBHOOK_URL:'',AI_PAPER_TRADING_ENABLED:'true',MONEYMONEY_DISABLE_HISTORY_CAPTURE:'true',PRIVATE_KEY:'',API_KEY:''}});
@@ -36,6 +40,12 @@ async function main(){let browser;try{
  assert.equal(evidence.stocks.snapshot.status,'recorded');assert.match(evidence.stocks.model.reason,/成功 1/);
  assert.equal(evidence.crypto.snapshot.status,'unknown');assert.match(evidence.crypto.snapshot.reason,/不可核验/);
  assert.equal(evidence.options.snapshot.status,'unknown');assert.match(evidence.options.snapshot.reason,/尚未找到/);
+ const timeline=base+'/api/ai-runners/comparisons/automatic/timeline?';
+ const first=await page.request.get(timeline+'market=stocks&id=fixture-round'),firstTimeline=(await first.json()).data;
+ assert.equal(first.status(),200);assert.equal(first.headers()['cache-control'],'private, no-store');
+ assert.equal(firstTimeline.coverage,'partial');assert.equal(firstTimeline.events[0].stage,'snapshot');assert.match(firstTimeline.replayUrl,/replay$/);assert.deepEqual(firstTimeline.fills,[]);
+ assert.equal((await page.request.get(timeline+'market=crypto&id=fixture-round')).status(),404);
+ assert.equal((await (await page.request.get(timeline+'market=options&id=missing-round')).json()).data.coverage,'unknown');
  const post=async(route,data)=>{const r=await page.request.post(base+route,{headers,data});return {status:r.status(),body:await r.json()};};
  for(const id of ['stock:us:AAPL','stock:us:MU','stock:us:SNDK','stock:us:SPY','stock:us:MSFT','stock:us:NVDA','crypto:binance:BTCUSDT','option:cboe:AAPL:20261016:C:100'])assert.equal((await post('/api/watchlist',{instrumentId:id})).status,200);
  const csrf=await page.request.post(base+'/api/ai-runners/comparisons/automatic/rebuild',{data:{market:'stocks'}});assert.equal(csrf.status(),403);
@@ -79,6 +89,11 @@ async function main(){let browser;try{
  assert.match(await panel.locator('[data-auto-diagnostics]').innerText(),/共同快照已保存并通过 Hash 校验/);
  assert.match(await panel.locator('[data-auto-diagnostics]').innerText(),/不代表成交/);
  assert.match(await panel.locator('[data-auto-diagnostics]').innerText(),/可采取的下一步/);
+ const savedTimeline=panel.locator('details[data-round="fixture-round"]');
+ await savedTimeline.locator('summary').press('Enter');
+ await savedTimeline.getByText('证据未知',{exact:false}).waitFor();
+ assert.match(await savedTimeline.innerText(),/隔离共同快照记录/);
+ assert.equal(await savedTimeline.getByRole('link',{name:/已核验模拟成交/}).count(),0);
  page.once('dialog',dialog=>dialog.dismiss());await panel.locator('[data-pause]').click();
  const afterCancelledResume=(await (await page.request.get(base+'/api/ai-runners/comparisons/automatic')).json()).data.groups.find(row=>row.market==='stocks');
  assert.equal(afterCancelledResume.paused,true,'取消恢复确认不得改变调度');
@@ -109,6 +124,7 @@ async function main(){let browser;try{
  const status=(await (await page.request.get(base+'/api/ai-runners/comparisons/automatic')).json());assert.equal(status.data.enabled,false);assert.equal(status.budget.issued,0);assert.equal(status.budget.reserved,0);assert.ok(status.data.archived.some(r=>r.groupId===firstGroup));
  const guest=await browser.newPage();await guest.goto(base+'/login');await Promise.all([guest.waitForURL(u=>u.pathname==='/'),guest.click('#guestBtn')]);
  assert.equal((await guest.request.get(base+'/api/ai-runners/comparisons/automatic')).status(),403);
+ assert.equal((await guest.request.get(timeline+'market=stocks&id=fixture-round')).status(),403);
  assert.equal((await guest.request.post(base+'/api/ai-runners/comparisons/automatic/defaults',{data:{market:'crypto'}})).status(),403);
  assert.equal((await guest.request.post(base+'/api/ai-runners/comparisons/automatic/control',{data:{enabled:true}})).status(),403);
  assert.deepEqual(errors,[]);console.log(JSON.stringify({success:true,marketFiltering:true,threeThemes:themes,independentRunnerUnchanged:true,modelRequests:0,automaticEnabled:false,archivedGroup:firstGroup,privateEndpoints:true}));

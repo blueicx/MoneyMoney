@@ -12,6 +12,7 @@ import type {AiRunner} from './ai-paper-runner';
 interface Sources {
  evidence:(id:string)=>EvidenceSnapshot|null;verifyEvidence:(e:EvidenceSnapshot)=>boolean;
  partition:(id:string)=>DatasetPartition|null;experiment:(id:string)=>any;
+ optionSnapshot?:(id:string)=>ProjectReferenceState|null;
  decision:(id:string)=>DecisionRecord|null;signal:(id:string)=>SignalOutcome|null;
  revisions?:(market:MarketId)=>DataRevision[];partitions?:()=>DatasetPartition[];
  strategy?:(id:string)=>StrategyCandidate|null;task?:(id:string)=>ResearchJob|null;
@@ -52,6 +53,7 @@ export function createProjectReferenceResolver(sources:Sources,now=Date.now){
    return {market:e.market,instrument:e.instrument,hash:e.hash,updatedAt:e.fetchedAt,expired:['failed','unavailable','empty','unsupported'].includes(e.dataStatus)};
   }
   if(ref.kind==='partition'){
+   if(/^option_snapshot_[a-f0-9]{24}$/.test(ref.id))return sources.optionSnapshot?.(ref.id)||null;
    const p=sources.partition(ref.id);if(!p||p.id!==ref.id||p.status!=='committed')return null;
    const sameScope=(row:{market:string;instrument:string;timeframe:string})=>row.market===p.market&&row.instrument===p.instrument&&row.timeframe===p.timeframe;
    const revisions=(sources.revisions?.(p.market)||[]).filter(sameScope),partitions=(sources.partitions?.()||[p]).filter(sameScope);

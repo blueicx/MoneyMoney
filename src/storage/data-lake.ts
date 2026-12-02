@@ -223,6 +223,7 @@ export class DataLakeCatalog {
       CREATE INDEX IF NOT EXISTS idx_data_discrepancies_scope ON data_discrepancies (market, instrument, created_at);
       CREATE TABLE IF NOT EXISTS instrument_identity_quarantine (market TEXT NOT NULL, instrument TEXT NOT NULL, reason TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (market, instrument));
       CREATE TABLE IF NOT EXISTS data_backfill_jobs (id TEXT PRIMARY KEY, market TEXT NOT NULL, dataset TEXT NOT NULL, instrument TEXT NOT NULL, timeframe TEXT NOT NULL, from_at TEXT NOT NULL, to_at TEXT NOT NULL, status TEXT NOT NULL, reason TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, lease_owner TEXT, lease_expires_at TEXT, checkpoint TEXT NOT NULL DEFAULT '{"rowsWritten":0,"partitionsCommitted":0}');
+      CREATE TABLE IF NOT EXISTS empty_backfill_receipts_v1 (job_id TEXT PRIMARY KEY, source TEXT NOT NULL, fetched_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS options_chain_partitions (id TEXT PRIMARY KEY, market TEXT NOT NULL, instrument TEXT NOT NULL, underlying_market TEXT NOT NULL, source TEXT NOT NULL, trade_date TEXT NOT NULL, fetched_at TEXT NOT NULL, mode TEXT NOT NULL, path TEXT NOT NULL UNIQUE, content_hash TEXT NOT NULL, row_count INTEGER NOT NULL, size_bytes INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS idx_options_chain_lookup ON options_chain_partitions (market,instrument,trade_date,fetched_at);
       CREATE INDEX IF NOT EXISTS idx_dataset_partitions_lookup ON dataset_partitions (market, dataset, instrument, timeframe, published_at);
@@ -294,8 +295,28 @@ export class DataLakeCatalog {
     return { id: row.id, type, venue: row.venue, symbol: row.symbol, title: row.title, aliases: JSON.parse(row.aliases) as string[] };
   }
 
-  listDiscrepancies(market: MarketId, instrument?: string): DataDiscrepancy[] {
-    const rows = (instrument
+  recordEmptyBackfill(job:DataBackfillJob,source:string,fetchedAt:string) {
+    const observed=Date.parse(fetchedAt);
+    if(!/^backfill_plan_[a-f0-9]{64}$/.test(job.id)||job.market!=='crypto'||job.dataset!=='bars'||source!=='binance-public-history'
+      ||!job.leaseOwner||!Number.isFinite(observed)||observed<Date.parse(job.to)||observed>Date.now())return false;
+    const result=this.db.prepare(`INSERT OR IGNORE INTO empty_backfill_receipts_v1(job_id,source,fetched_at)
+      SELECT id,?,? FROM data_backfill_jobs WHERE id=? AND market=? AND dataset=? AND instrument=? AND timeframe=? AND from_at=? AND to_at=?
+      AND status='running' AND lease_owner=? AND lease_expires_at>?`).run(source,new Date(observed).toISOString(),
+        job.id,job.market,job.dataset,job.instrument,job.timeframe,job.from,job.to,job.leaseOwner,new Date().toISOString());
+    return result.changes===1;
+  }
+
+  listEmptyBackfillReceipts(instrument:string,timeframe:string,from:string,to:string) {
+    return this.db.prepare(`SELECT j.id,j.from_at AS start,j.to_at AS end,r.source FROM empty_backfill_receipts_v1 r JOIN data_backfill_jobs j ON j.id=r.job_id
+      WHERE j.market='crypto' AND j.dataset='bars' AND j.instrument=? AND j.timeframe=? AND j.to_at>? AND j.from_at<?
+      AND r.source='binance-public-history' AND r.fetched_at>=j.to_at ORDER BY r.fetched_at DESC,j.id LIMIT 65`)
+      .all(instrument,timeframe,from,to) as Array<{id:string;start:string;end:string;source:string}>;
+  }
+
+  listDiscrepancies(market: MarketId, instrument?: string, bounded?: {timeframe:string; limit:number}): DataDiscrepancy[] {
+    const rows = (bounded && instrument
+      ? this.db.prepare('SELECT * FROM data_discrepancies WHERE market = ? AND instrument = ? AND timeframe = ? ORDER BY created_at DESC,id LIMIT ?').all(market,instrument,bounded.timeframe,bounded.limit)
+      : instrument
       ? this.db.prepare('SELECT * FROM data_discrepancies WHERE market = ? AND instrument = ? ORDER BY created_at DESC').all(market, instrument)
       : this.db.prepare('SELECT * FROM data_discrepancies WHERE market = ? ORDER BY created_at DESC').all(market)) as Array<Record<string, any>>;
     return rows.map(row => ({ id: String(row.id), market: row.market as MarketId, instrument: String(row.instrument), timeframe: String(row.timeframe), sourceA: String(row.source_a), sourceB: String(row.source_b), status: 'partial', reason: String(row.reason), evidence: JSON.parse(String(row.evidence)), createdAt: String(row.created_at) }));
@@ -491,15 +512,29 @@ export class DataLakeCatalog {
     return { id: String(row.id), market: row.market as MarketId, instrument: String(row.instrument), dataset: String(row.dataset), timeframe: String(row.timeframe), asOf: String(row.asOf), partitionId: String(row.partitionId), contentHash: String(row.contentHash), source: row.source == null ? null : String(row.source), createdAt: String(row.createdAt) };
   }
 
-  listSnapshots(input: { market?: MarketId; instrument?: string; timeframe?: string; limit?: number } = {}): PointInTimeSnapshot[] {
+  listSnapshots(input: { market?: MarketId; instrument?: string; timeframe?: string; asOfFrom?: string; limit?: number } = {}): PointInTimeSnapshot[] {
     const limit = Math.max(1, Math.min(200, Math.trunc(input.limit || 100)));
     const clauses=['dataset=?'],values:unknown[]=['bars'];
     if(input.market){clauses.push('market=?');values.push(input.market);}if(input.instrument){clauses.push('instrument=?');values.push(input.instrument);}if(input.timeframe){clauses.push('timeframe=?');values.push(input.timeframe);}
+    if(input.asOfFrom){clauses.push('as_of>=?');values.push(input.asOfFrom);}
     return (this.db.prepare(`SELECT id,market,instrument,dataset,timeframe,as_of AS asOf,partition_id AS partitionId,content_hash AS contentHash,source,created_at AS createdAt FROM point_in_time_snapshots WHERE ${clauses.join(' AND ')} ORDER BY as_of DESC,id LIMIT ?`).all(...values,limit) as Array<Record<string,unknown>>).map(row=>({id:String(row.id),market:row.market as MarketId,instrument:String(row.instrument),dataset:String(row.dataset),timeframe:String(row.timeframe),asOf:String(row.asOf),partitionId:String(row.partitionId),contentHash:String(row.contentHash),source:row.source==null?null:String(row.source),createdAt:String(row.createdAt)}));
   }
 
   async readSnapshotBarsExact(snapshot: PointInTimeSnapshot, budget?: {maxRows:number;maxFileBytes:number}): Promise<{snapshot:PointInTimeSnapshot;rows:Array<Record<string,unknown>>;dataStatus:'historical'|'unavailable';source:string|null;updatedAt:null;publishedAt:string|null;sourceCapturedAt:null;serverFetchedAt:string|null;adjustment:string;currency:string|null;session:string|null;coverage:{start:string|null;end:string|null;rows:number};reason?:string}> {
     return this.readSnapshotBarsVerified(snapshot,undefined,budget);
+  }
+
+  allSnapshotPartitionsRevised(snapshot:PointInTimeSnapshot) {
+    const ids=snapshot.partitionId.split(',');
+    if(!ids.length||ids.length>200)return false;
+    const revision=this.db.prepare(`SELECT 1 FROM data_revisions a
+      JOIN data_revisions b ON b.supersedes=a.id AND b.published_at>a.published_at
+      JOIN dataset_partitions p ON p.id=a.partition_id JOIN dataset_partitions q ON q.id=b.partition_id
+      JOIN dataset_manifests m ON m.id=p.manifest_id JOIN dataset_manifests n ON n.id=q.manifest_id
+      WHERE p.id=? AND b.dataset=a.dataset AND b.market=a.market AND b.instrument=a.instrument AND b.timeframe=a.timeframe
+      AND q.status='committed' AND p.period_start=q.period_start AND p.period_end=q.period_end
+      AND m.source=n.source AND m.adjustment=n.adjustment AND m.timezone=n.timezone LIMIT 1`);
+    return ids.every(id=>!!revision.get(id));
   }
 
   private async readSnapshotBarsVerified(snapshot: PointInTimeSnapshot, candidateProof?:SnapshotAvailabilityProof, budget?: {maxRows:number;maxFileBytes:number}): Promise<{snapshot:PointInTimeSnapshot;rows:Array<Record<string,unknown>>;dataStatus:'historical'|'unavailable';source:string|null;updatedAt:null;publishedAt:string|null;sourceCapturedAt:null;serverFetchedAt:string|null;adjustment:string;currency:string|null;session:string|null;coverage:{start:string|null;end:string|null;rows:number};reason?:string}> {
@@ -840,6 +875,35 @@ export class DataLakeCatalog {
       if(count!==row.rowCount||count<=0||!['CBOE Delayed Quotes','Deribit Public API'].includes(row.source))return false;
       validateOptionsChainIdentity(row.instrument,row.source,String(snapshot.asset).toUpperCase(),snapshot.expiries);return true;
     }catch{return false;}
+  }
+  optionCalendarEvidence(instrument:string,from:string,to:string) {
+    const limit=48;
+    const rows=this.db.prepare("SELECT id,path,source,trade_date AS day FROM options_chain_partitions WHERE market='options' AND instrument=? AND trade_date>=? AND trade_date<? ORDER BY trade_date DESC,fetched_at DESC,id LIMIT ?")
+      .all(instrument,from,to,limit+1) as Array<{id:string;path:string;source:string;day:string}>;
+    let remaining=32*1024*1024,scanLimited=rows.length>limit;
+    const root=fs.realpathSync(this.lakeRoot)+path.sep;
+    const records=rows.slice(0,limit).map(({id,path:file,source,day})=>{
+      let verified=false;
+      try{
+        const real=fs.realpathSync(file),stat=fs.statSync(real);
+        if(real.startsWith(root)&&stat.isFile()){
+          if(stat.size>Math.min(16*1024*1024,remaining))scanLimited=true;
+          else{remaining-=stat.size;verified=this.optionSnapshotMatches(id,fs.readFileSync(real));}
+        }
+      }catch{/* Missing or invalid bytes are not coverage. */}
+      return {id,source,day,state:verified?'available' as const:'unverifiable' as const};
+    });
+    return {records,scanLimited};
+  }
+  optionSnapshotReference(id:string) {
+    try{
+      const row=this.optionSnapshotRecord(id);
+      if(!row||row.market!=='options')return null;
+      const root=fs.realpathSync(this.lakeRoot)+path.sep,real=fs.realpathSync(row.path),stat=fs.statSync(real);
+      if(!real.startsWith(root)||!stat.isFile()||stat.size>16*1024*1024||!this.optionSnapshotMatches(id,fs.readFileSync(real)))return null;
+      return {market:'options' as const,instrument:String(row.instrument),hash:String(row.contentHash),updatedAt:String(row.fetchedAt),
+        summary:{tradeDate:String(row.tradeDate),rowCount:Number(row.rowCount),source:String(row.source)}};
+    }catch{return null;}
   }
   listOptionSnapshots(input: { market: 'options'; instrument: string; from?: string; to?: string }) {
     if (input.market !== 'options' || !/^(option:cboe:[A-Z0-9.]+|option:deribit:(BTC|ETH))$/i.test(input.instrument)) throw new Error('invalid options market/instrument context');

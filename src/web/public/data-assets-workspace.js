@@ -6,7 +6,7 @@
   const esc=v=>String(v??'未知').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   function sync(){
     const key=JSON.stringify(scope());
-    if(key!==contextKey||!active()){controller?.abort();contextKey=key;plan=null;job=null;if(root){root.querySelector('[data-assets-result]').replaceChildren();root.querySelector('[data-assets-plan]').replaceChildren();root.querySelector('[data-assets-jobs]').replaceChildren();}}
+    if(key!==contextKey||!active()){controller?.abort();contextKey=key;plan=null;job=null;if(root){root.querySelector('[data-assets-result]').replaceChildren();root.querySelector('[data-assets-plan]').replaceChildren();root.querySelector('[data-assets-jobs]').replaceChildren();root.querySelector('[data-coverage-result]').replaceChildren();}}
     if(root)root.hidden=!active();
   }
   async function request(url,body){
@@ -35,6 +35,21 @@
     lab.append(root);window.MoneyResearchAssistance?.installRecovery(root,request,run,scope);
     const historyButton=document.createElement('button');historyButton.type='button';historyButton.dataset.assetsHistory='';historyButton.textContent='读取当前标的采集计划';root.querySelector('[data-assets-form]').before(historyButton);
     const history=document.createElement('div');history.dataset.assetsJobs='';historyButton.after(history);
+    const calendar=document.createElement('details');calendar.dataset.coverageCalendar='';
+    calendar.innerHTML='<summary>行情覆盖日历</summary><p>使用上方标的和周期。日期为 UTC（期权使用归档交易日），结束日期不包含在内。仅查看已保存证据。</p><form><label>开始日期 <input name="calendarFrom" type="date" required></label><label>结束日期 <input name="calendarTo" type="date" required></label><button type="submit">检查覆盖</button></form><div data-coverage-result role="status"></div>';
+    root.querySelector('[data-assets-plan]').after(calendar);
+    const calendarOut=calendar.querySelector('[data-coverage-result]');
+    const labels={available:'有核验样本',stale:'旧快照',conflict:'证据冲突',unverifiable:'文件不可核验',closed:'有证据休市',source_empty:'来源成功但空',missing:'日历有交易安排，未找到样本',unknown:'未知'};
+    calendar.querySelector('form').onsubmit=async event=>{
+      event.preventDefault();
+      const s=currentInput(),from=calendar.querySelector('[name=calendarFrom]').value,to=calendar.querySelector('[name=calendarTo]').value;
+      calendarOut.textContent='正在查验保存的行情…';
+      try{
+        const value=await request('/api/data/assets/calendar?'+new URLSearchParams({market:s.market,instrument:s.instrument,timeframe:s.timeframe,from,to}));
+        if(!value)return;
+        calendarOut.innerHTML=`<p>${esc(value.data.reason)}${value.data.scanLimited?' · 扫描不完整，不能据此判断全区间缺失':''}</p><ul>${value.data.days.map(row=>`<li><strong>${esc(row.day)} · ${esc(labels[row.status]||labels.unknown)}</strong>${row.evidenceCount||row.sessionEvidence?`<details><summary>证据（${esc(row.evidenceCount+(row.sessionEvidence?1:0))}）</summary><ul>${row.evidence.map(e=>`<li>${esc(labels[e.state]||labels.unknown)} · ${esc(e.source)} · ${esc(e.id)}</li>`).join('')}${row.sessionEvidence?`<li>${esc(row.sessionEvidence.source)} · ${esc(row.sessionEvidence.publishedAt)}</li>`:''}</ul></details>`:''}</li>`).join('')}</ul>${value.data.unplacedEvidence.length?`<details><summary>无法定位到具体日期的证据</summary><ul>${value.data.unplacedEvidence.map(e=>`<li>${esc(e.id)} · ${esc(e.source)}</li>`).join('')}</ul></details>`:''}`;
+      }catch(error){if(error.name!=='AbortError'&&active())calendarOut.textContent=error.message;}
+    };
     historyButton.onclick=()=>run(async()=>{const s=currentInput();const value=await request('/api/data/collection-plans?'+new URLSearchParams({market:s.market,instrument:s.instrument,timeframe:s.timeframe}));if(!value)return;history.replaceChildren();if(!value.data.length)history.textContent='当前身份与周期没有保存的采集计划';value.data.forEach(saved=>{const button=document.createElement('button');button.type='button';button.dataset.assetsRestore='';button.textContent=`${saved.from} → ${saved.to} · ${saved.job?.status||'未确认'}`;button.onclick=()=>{plan=saved;job=saved.job||null;renderPlan();};history.append(button);});});
     root.querySelector('[data-assets-load]').onclick=()=>run(async()=>{
       const s=currentInput();if(!s.instrument)throw Error('请先从右侧选择身份明确的当前市场标的');
@@ -45,6 +60,8 @@
     root.querySelector('[data-assets-preview]').onclick=()=>run(async()=>{const form=root.querySelector('form');if(!form.reportValidity())return;plan=null;job=null;renderPlan();const value=await request('/api/data/collection-plans',{...currentInput(),from:root.querySelector('[name=from]').value+'T00:00:00Z',to:root.querySelector('[name=to]').value+'T00:00:00Z'});if(value){plan=value.data;renderPlan();}});
     root.querySelector('form').onsubmit=e=>e.preventDefault();
     root.querySelectorAll('input,select').forEach(input=>input.addEventListener('change',()=>{controller?.abort();plan=null;job=null;history.replaceChildren();renderPlan();}));
+    calendar.querySelectorAll('input').forEach(input=>input.addEventListener('change',()=>calendarOut.replaceChildren()));
+    root.querySelector('[name=timeframe]').addEventListener('change',()=>calendarOut.replaceChildren());
     sync();
   }
   function initialize(){install();const shell=document.getElementById('market-workspace-shell');if(shell)new MutationObserver(()=>{install();sync();}).observe(shell,{attributes:true,attributeFilter:['data-market-scope','data-workspace','data-instrument']});window.addEventListener('mm-workspace-context',()=>{install();sync();});document.addEventListener('visibilitychange',()=>{if(document.hidden)controller?.abort();});}
