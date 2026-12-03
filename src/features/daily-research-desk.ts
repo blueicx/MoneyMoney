@@ -23,25 +23,43 @@ function section<T>(rows:T[],partial=false,reason:string|null=null):Section<T>{
 function ifUnavailable<T>(read:()=>Section<T>,reason:string):Section<T>{
  try{return read();}catch{return {rows:[],count:null,status:'unavailable',reason};}
 }
-export function dailyResearchDesk(market:MarketId,now:number,deps:Sources){
+export function dailyResearchDesk(market:MarketId,now:number,deps:Sources,options:{includeThesisReviews?:boolean}={}){
  if(!MARKET_IDS.includes(market)||!Number.isFinite(now))throw Error('研究市场或时间无效');
  const day=ymd(now), daytime=(value:string)=>{
   const observed=Date.parse(value);
   return Number.isFinite(observed)&&observed<=now&&ymd(observed)===day;
  };
+ let savedProjects:Project[]|undefined;
+ const readProjects=()=>savedProjects??=deps.projects(market).filter(p=>p.market===market&&Date.parse(p.updatedAt)<=now)
+  .sort((a,b)=>Date.parse(b.updatedAt)-Date.parse(a.updatedAt));
+ const inspected=new Map<string,{thesis:Thesis|null;thesisState:string}>();
+ const inspect=(item:Project)=>{
+  const prior=inspected.get(item.id);if(prior)return prior;
+  let thesis:Thesis|null=null,thesisState='saved';
+  try{thesis=deps.theses(market,item.id);if(!thesis)thesisState='not_saved';}
+  catch{thesisState='unavailable';}
+  const result={thesis,thesisState};inspected.set(item.id,result);return result;
+ };
  const projects=ifUnavailable(()=>{
-  const current=deps.projects(market).filter(p=>p.market===market&&(daytime(p.updatedAt)||p.openReviews>0)&&Date.parse(p.updatedAt)<=now)
-   .sort((a,b)=>Date.parse(b.updatedAt)-Date.parse(a.updatedAt));
+  const current=readProjects().filter(p=>daytime(p.updatedAt)||p.openReviews>0);
   let partial=false;
   const rows=current.slice(0,12).map(item=>{
-   let thesis:Thesis|null=null, thesisState='saved';
-   try{thesis=deps.theses(market,item.id);if(!thesis)thesisState='not_saved';}
-   catch{thesisState='unavailable';partial=true;}
+   const {thesis,thesisState}=inspect(item);if(thesisState==='unavailable')partial=true;
    const {id,title,version,updatedAt,openReviews}=item;
    return {id,title,version,updatedAt,openReviews,thesis,thesisState};
   });
   return {...section(rows,partial,partial?'部分论点当前不可读取。':null),count:partial?null:current.length};
  },'本地研究项目当前不可读取。');
+ const thesisReviews=options.includeThesisReviews?ifUnavailable(()=>{
+  const all=readProjects(),rows=[];
+  let partial=all.length>100;
+  for(const item of all.slice(0,100)){
+   const {thesis,thesisState}=inspect(item);
+   if(thesisState==='unavailable')partial=true;
+   if(thesis&&thesis.affected>0)rows.push({id:item.id,title:item.title,thesis});
+  }
+  return section(rows,partial,partial?'部分项目或论点无法核验，未统计全部待复查论点。':null);
+ },'本地研究项目当前不可读取。'):undefined;
  const events=ifUnavailable(()=>{
   const saved=deps.events(market).filter(e=>e.market===market&&daytime(e.createdAt)).sort((a,b)=>Date.parse(b.createdAt)-Date.parse(a.createdAt));
   return section(saved.map(({id,title,instrument,eventAt,createdAt,postEventSampleSize})=>
@@ -54,7 +72,7 @@ export function dailyResearchDesk(market:MarketId,now:number,deps:Sources){
    ({id,title,kind,version,observedAt:observedAt??null,invalidReason:invalidReason??null})),data.more,
    data.more?'队列超过读取预算，未统计全部未完成项。':null);
  },'本地复查队列当前不可读取。');
- const snapshot={schemaVersion:1,market,day,timezone,asOf:new Date(now).toISOString(),projects,events,reviews,
+ const snapshot={schemaVersion:1,market,day,timezone,asOf:new Date(now).toISOString(),projects,events,reviews,...(thesisReviews?{thesisReviews}:{}),
   coverage:'只读取已保存的项目、研究和复查记录，不代表市场当天的全部事件。'};
  return {...snapshot,contentHash:createHash('sha256').update(JSON.stringify(snapshot)).digest('hex')};
 }

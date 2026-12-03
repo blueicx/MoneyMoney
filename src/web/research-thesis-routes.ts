@@ -3,6 +3,7 @@ import {MARKET_IDS,type MarketId} from '../features/research-contracts';
 import type {ResearchThesisStore} from '../features/research-thesis-store';
 import type {dailyResearchDesk} from '../features/daily-research-desk';
 import type {buildCalendarReview} from '../features/event-calendar-review';
+import type {quickResearchMoves} from '../features/quick-research-moves';
 import type {AuthPayload} from './auth';
 type Request=express.Request&{user?:AuthPayload};
 type Response=express.Response;
@@ -13,8 +14,9 @@ function market(value:unknown):MarketId{
  if(typeof value!=='string'||!MARKET_IDS.includes(value as MarketId))throw Error('研究市场无效');
  return value as MarketId;
 }
-export function createResearchThesisRouter(deps:{thesis:ResearchThesisStore;desk:(scope:MarketId)=>ReturnType<typeof dailyResearchDesk>;
+export function createResearchThesisRouter(deps:{thesis:ResearchThesisStore;desk:(scope:MarketId,includeThesisReviews?:boolean)=>ReturnType<typeof dailyResearchDesk>;
  calendarReview:(accountId?:string)=>Promise<ReturnType<typeof buildCalendarReview>>;
+ quick?:(scope:MarketId)=>ReturnType<typeof quickResearchMoves>;
  adminOnly:(req:Request,res:Response)=>boolean;csrfValid:(req:Request)=>boolean}){
  const router=express.Router();
  router.use((req:Request,res,next)=>{res.set('Cache-Control','private, no-store');if(deps.adminOnly(req,res))next();});
@@ -27,7 +29,14 @@ export function createResearchThesisRouter(deps:{thesis:ResearchThesisStore;desk
    return res.status(status).json({success:false,reason:recognized?reason:'研究工作台暂时不可用'});
   }
  };
- router.get('/daily',action(req=>{allowed(req.query,['market']);return deps.desk(market(req.query.market));}));
+ router.get('/daily',action(req=>{
+  allowed(req.query,['market','quick']);if(req.query.quick!==undefined&&req.query.quick!=='1')throw Error('请求字段无效');
+  return deps.desk(market(req.query.market),req.query.quick==='1');
+ }));
+ router.get('/quick',async(req:Request,res:Response)=>{
+  try{allowed(req.query,['market']);const scope=market(req.query.market);if(!deps.quick)throw Error('未配置快速研究');return res.json({success:true,data:await deps.quick(scope)});}
+  catch{return res.status(400).json({success:false,reason:'快速研究需要明确市场，保存的自选可能暂不可核验'});}
+ });
  router.get('/calendar-review',async(req:Request,res:Response)=>{
   const account=req.query.account;
   if(Object.keys(req.query).some(key=>key!=='account')||

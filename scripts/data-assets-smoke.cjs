@@ -6,9 +6,11 @@ async function main(){let browser,child;try{
  const base='http://127.0.0.1:3194';
  const env={...process.env,MONEYMONEY_DATA_DIR:dir,APP_HOST:'127.0.0.1',APP_PORT:'3194',MONEYMONEY_LOGIN_USER:'isolated-owner',MONEYMONEY_LOGIN_PASS:'isolated-assets-browser-password',MONEYMONEY_JWT_SECRET:'isolated-assets-browser-secret-0123456789',AI_PAPER_TRADING_ENABLED:'false',TELEGRAM_NETWORK_ENABLED:'false',TELEGRAM_POLLING_ENABLED:'false',MONEYMONEY_DISABLE_GURU_REFRESH:'true'};
  for(const key of Object.keys(env))if(/TOKEN|API_KEY|WEBHOOK|PRIVATE_KEY|BARK_DEVICE_KEY|TELEGRAM_CHAT|TELEGRAM_ALLOWED|TELEGRAM_ADMIN/.test(key))env[key]='';
- child=spawn(process.execPath,['dist/web/server.js'],{cwd:path.resolve(__dirname,'..'),env,stdio:'ignore'});
+ child=spawn(process.execPath,['--require',path.resolve(__dirname,'../tests/helpers/offline-drill-guard.cjs'),'dist/web/server.js'],{cwd:path.resolve(__dirname,'..'),env,stdio:'ignore'});
  let ready=false;for(let i=0;i<90;i++){try{if((await fetch(base+'/api/health/live')).ok){ready=true;break;}}catch{}await new Promise(r=>setTimeout(r,200));}assert.ok(ready,'isolated server starts');
- browser=await chromium.launch({headless:true});const context=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:'block'}),page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
+ browser=await chromium.launch({headless:true});const context=await browser.newContext({viewport:{width:1440,height:900},hasTouch:true,serviceWorkers:'block'});
+ await context.route('**/*',r=>r.request().url().startsWith(base+'/')?r.continue():r.abort());
+ const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
  await page.goto(base+'/login');await page.fill('#username',env.MONEYMONEY_LOGIN_USER);await page.fill('#password',env.MONEYMONEY_LOGIN_PASS);await Promise.all([page.waitForURL(u=>u.pathname==='/'),page.click('#submitBtn')]);await page.waitForFunction(()=>window.mm_isLoggedIn===true&&typeof openWorkspace==='function');
  let assetReads=0;page.on('request',req=>{if(new URL(req.url()).pathname==='/api/data/assets')assetReads++;});
  await page.evaluate(()=>{setMarketScope('stocks');setWorkspaceInstrument('stock:us:AAPL');openWorkspace('research-lab');});const root=page.locator('[data-data-assets]');await root.waitFor({state:'visible'});assert.equal(assetReads,0,'no automatic asset reads');await root.locator(':scope > summary').click();await root.locator('[data-assets-load]').click();await root.locator('[data-assets-result]').filter({hasText:'Isolated acceptance fixture'}).waitFor();
@@ -34,7 +36,53 @@ async function main(){let browser,child;try{
  const reportJsonPromise=page.waitForEvent('download');await retro.getByRole('button',{name:'导出本次复盘 JSON',exact:true}).click();const reportJson=await reportJsonPromise,jsonFile=path.join(dir,'retrospective.json');await reportJson.saveAs(jsonFile);const reportData=JSON.parse(fs.readFileSync(jsonFile,'utf8'));assert.equal(reportData.schemaVersion,1);
  const reportHtmlPromise=page.waitForEvent('download');await retro.getByRole('button',{name:'导出可打印复盘 HTML',exact:true}).click();const reportHtml=await reportHtmlPromise,htmlFile=path.join(dir,'retrospective.html');await reportHtml.saveAs(htmlFile);const offline=await browser.newContext({offline:true}),reportPage=await offline.newPage();await reportPage.goto('file:///'+htmlFile.replace(/\\/g,'/'));await reportPage.getByRole('heading',{name:'阶段结论',exact:true}).waitFor();assert.match(await reportPage.locator('body').innerText(),new RegExp(reportData.contentHash));await reportPage.emulateMedia({media:'print'});await reportPage.pdf({path:path.join(dir,'retrospective.pdf'),format:'A4'});await reportPage.screenshot({path:path.join(dir,'retrospective-print.png'),fullPage:true});await offline.close();
 
- for(const width of [1440,390])for(const theme of ['dark','light','money']){await page.setViewportSize({width,height:900});await page.evaluate(t=>document.documentElement.setAttribute('data-theme',t),theme);await projects.locator('[data-project-detail]').scrollIntoViewIfNeeded();await page.screenshot({path:path.join(dir,`research-projects-${theme}-${width}.png`)});assert.ok(await projects.evaluate(e=>e.getBoundingClientRect().width<=innerWidth));}
+ const versions=projects.locator('[data-project-versions]');
+ await versions.locator(':scope > summary').click();
+ const original=versions.getByLabel('原版本'),target=versions.getByLabel('对照版本');
+ await original.locator('option[value="2"]').waitFor({state:'attached'});
+ await original.selectOption('2');await target.selectOption('5');
+ const versionButton=versions.getByRole('button',{name:'比较版本',exact:true});
+ await page.setViewportSize({width:390,height:900});
+ await versionButton.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
+ await versionButton.tap();
+ await versions.getByText('v2 → v5',{exact:true}).waitFor();
+ await versions.getByRole('link',{name:'打开当前市场复查队列'}).waitFor();
+ const versionFiles={};
+ for(const [format,label] of [['json','导出 JSON'],['html','导出离线 HTML']]){
+  const [download]=await Promise.all([page.waitForEvent('download'),versions.getByRole('button',{name:label,exact:true}).click()]);
+  versionFiles[format]=path.join(dir,'project-versions.'+format);await download.saveAs(versionFiles[format]);
+ }
+ const versionReport=JSON.parse(fs.readFileSync(versionFiles.json,'utf8'));
+ assert.equal(versionReport.referenceRows.filter(r=>r.status==='added').length,1);
+ const denial=base+'/api/research/projects/'+versionReport.projectId+'/version-comparison?from=2&to=5';
+ assert.equal((await context.request.get(denial+'&market=crypto')).status(),400);
+ const guestVersion=await browser.newContext();
+ try{await guestVersion.request.post(base+'/api/auth/guest');assert.equal((await guestVersion.request.get(denial+'&market=stocks')).status(),403);}
+ finally{await guestVersion.close();}
+ const offlineVersion=await browser.newContext({offline:true});
+ try{
+  const saved=await offlineVersion.newPage();await saved.goto('file:///'+versionFiles.html.replaceAll('\\','/'));
+  assert.match(await saved.locator('body').innerText(),new RegExp(versionReport.contentHash));
+  await saved.pdf({path:path.join(dir,'project-versions.pdf'),format:'A4'});
+ }finally{await offlineVersion.close();}
+ for(const width of [375,390,1003,1440])for(const theme of ['dark','light','money']){
+  await page.setViewportSize({width,height:900});await page.evaluate(t=>document.documentElement.setAttribute('data-theme',t),theme);
+  assert.ok(await versions.evaluate(el=>el.scrollWidth<=el.clientWidth+1),`project versions overflow at ${theme}/${width}`);
+  if(width===390){await versionButton.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));await page.screenshot({path:path.join(dir,`research-projects-${theme}-${width}.png`)});}
+ }
+ const governance=page.locator('[data-research-evidence-governance]');
+ await governance.locator(':scope > summary').click();
+ const graphProject=governance.locator('[data-project]');
+ await graphProject.locator('option[value="'+versionReport.projectId+'"]').waitFor({state:'attached'});
+ await graphProject.selectOption(versionReport.projectId);
+ await governance.locator('[data-graph]').click();
+ const graphVersions=governance.locator('[data-output] [data-project-versions]');
+ await graphVersions.locator(':scope > summary').click();
+ await graphVersions.getByLabel('原版本').selectOption('2');
+ await graphVersions.getByLabel('对照版本').selectOption('5');
+ await graphVersions.getByRole('button',{name:'比较版本'}).click();
+ await graphVersions.getByText('v2 → v5',{exact:true}).waitFor();
+ await graphProject.selectOption('');assert.equal(await graphVersions.count(),0,'changing the graph project clears the old comparison');
  await page.reload();await page.waitForFunction(()=>window.mm_isLoggedIn===true&&typeof openWorkspace==='function');await page.evaluate(()=>{setMarketScope('stocks');setWorkspaceInstrument('stock:us:AAPL');openWorkspace('research-lab');});await projects.waitFor({state:'visible'});await projects.locator(':scope > summary').click();await projects.locator('[data-project-list]').click();await projects.locator('[data-project-open]').filter({hasText:'Isolated project acceptance'}).click();await projects.locator('article').filter({hasText:'original partition remains explicitly pinned'}).waitFor();
  await page.evaluate(()=>{openWorkspace('risk');openGlobalSearch();});await page.locator('#global-search-input').fill('项目 Isolated project');await page.evaluate(()=>runGlobalSearchNow());await page.locator('#global-search-results .global-search-item').filter({hasText:'Isolated project acceptance'}).click();await projects.locator('article').filter({hasText:'original partition remains explicitly pinned'}).waitFor();assert.equal(await projects.evaluate(e=>e.open),true,'command search opens the exact saved project');
  await projects.locator('[data-project-progress]').click();await projects.locator('[data-project-progress-results] article').filter({hasText:partitionId}).waitFor();

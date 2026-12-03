@@ -27,6 +27,10 @@
    const data=graph.data, heading=document.createElement('p');output.replaceChildren();
    heading.textContent=`${data.nodes.length} 个节点 · ${data.edges.length} 条明确关系 · ${data.affectedPaths.length} 条受影响路径 · ${data.unknowns.length} 项未知`;
    output.append(heading,graphSvg(data));
+   if(data.projectId===s.projectId&&data.market===s.market&&Number.isSafeInteger(data.projectVersion)){
+    const viewedProject={id:data.projectId,market:data.market,version:data.projectVersion},key=context();
+    window.MoneyResearchAssistance?.installProjectVersions(output,()=>active()&&context()===key?viewedProject:null,request,run);
+   }
    const table=document.createElement('table'), body=document.createElement('tbody');
    table.className='table';table.style.cssText='width:100%;table-layout:fixed;overflow-wrap:anywhere';
    table.innerHTML='<thead><tr><th>类型</th><th>节点 / 关系</th><th>固定 Hash</th><th>当前 Hash</th><th>已保存参数值</th><th>状态</th></tr></thead>';

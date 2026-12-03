@@ -36,6 +36,67 @@
    out.append(columns,text('p',report.reason));download.disabled=false;htmlDownload.disabled=!reportHtml;
   }));compare.dataset.retrospectiveCompare='';panel.append(compare,download,htmlDownload,out);host.append(panel);
  }
+ function installProjectVersions(host,getProject,request,run){
+  const project=getProject(),panel=document.createElement('details');
+  panel.dataset.projectVersions='';panel.append(text('summary','项目版本对照'),text('p','对照两个保存版本的参数、样本、引用与结论。旧版没有冻结正文时，相关字段保持不可比较。'));
+  const from=document.createElement('select'),to=document.createElement('select');
+  const a=text('label','原版本 '),b=text('label','对照版本 ');a.append(from);b.append(to);
+  const out=text('div','');out.setAttribute('role','status');const toolbar=document.createElement('div');toolbar.dataset.versionToolbar='';
+  let generation=0,result=null,loaded=false;
+  const current=()=>panel.isConnected&&getProject()?.id===project.id&&getProject()?.version===project.version;
+  const base='/api/research/projects/'+encodeURIComponent(project.id);
+  function clear(){generation++;result=null;out.replaceChildren();json.disabled=true;html.disabled=true;}
+  function save(format){
+   if(!result||!current())return;
+   const file=new Blob([format==='html'?result.reportHtml:JSON.stringify(result.data,null,2)],{type:format==='html'?'text/html;charset=utf-8':'application/json'});
+   const link=document.createElement('a');link.href=URL.createObjectURL(file);link.download='moneymoney-project-version-comparison.'+format;link.click();
+   const url=link.href;setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }
+  const json=button('导出 JSON',()=>save('json')),html=button('导出离线 HTML',()=>save('html'));json.disabled=true;html.disabled=true;
+  const compare=button('比较版本',()=>run(async()=>{
+   clear();const requestId=generation;
+   if(Number(from.value)>=Number(to.value)){out.textContent='原版本应早于对照版本。';return;}
+   const response=await request(base+'/version-comparison?'+new URLSearchParams({market:project.market,from:from.value,to:to.value}));
+   if(!response||!current()||requestId!==generation)return;
+   if(response.data.projectId!==project.id||!response.reportHtml?.includes(response.data.contentHash))throw Error('版本报告身份不可核验');
+   result=response;const data=response.data,labels={title:'标题',question:'研究问题',hypothesis:'假设',counterEvidence:'反证',acceptance:'验收条件',templateRef:'模板'};
+   out.append(text('p','v'+data.before.version+' → v'+data.after.version+(data.comparisonStatus==='version_only'?' · 仅能比较版本编号':'')),text('p',data.reason));
+   const list=document.createElement('dl');
+   for(const r of data.metadata)if(r.status!=='unchanged')list.append(text('dt',labels[r.field]||r.field),text('dd',r.status==='not_comparable'?'不可比较':(r.before??'未保存')+' → '+(r.after??'未保存')));
+   out.append(list);
+   for(const line of data.referenceRows)if(line.status!=='unchanged'){
+    const entry=document.createElement('details');entry.append(text('summary',(line.after?.id||line.before?.id)+' · '+({added:'新增',removed:'移除',changed:'变化',not_comparable:'不可比较'}[line.status]||'未知')));
+    for(const field of [...line.fields,...line.alternateVersions.flatMap(row=>row.fields)])
+     entry.append(text('p',field.field+'：'+(field.beforePresent?JSON.stringify(field.before):'未保存')+' → '+(field.afterPresent?JSON.stringify(field.after):'未保存')));
+    if(line.summaryStatus==='not_comparable'&&!line.alternateVersions.some(row=>row.summaryStatus==='comparable'))entry.append(text('p','旧参数、样本、进度或结果不可比较。'));
+    const refs=[line.before,line.after].filter(Boolean);for(const ref of refs)entry.append(text('small',ref.linkId+' · '+ref.hash));out.append(entry);
+   }
+   const impact=data.impact;
+   out.append(text('p','明确关联的原结论 '+(impact.conclusions?.length??'未知')+' · 论点 '+(impact.theses?.length??'未知')+' · 回测引用 '+(impact.savedBacktestRefs?.length??'未知')+' · 已核验报告 '+(impact.reports?.length??'未知')+(impact.reportsPartial?'（部分覆盖）':'')));
+   for(const item of impact.conclusions??[])out.append(text('p',item.text));
+   for(const item of impact.theses??[]){
+    const link=text('a','论点 v'+item.version+' · '+item.statement);
+    link.href='/research-daily?'+new URLSearchParams({market:project.market,project:project.id,thesis:String(item.version)});
+    out.append(link);
+   }
+   for(const id of impact.savedBacktestRefs??[])out.append(text('p','回测固定引用 · '+id));
+   for(const item of impact.reports??[])out.append(text('p','定时报告 '+item.id+' · 项目 v'+item.projectVersion));
+   const review=text('a','打开当前市场复查队列');review.href='/?'+new URLSearchParams({market:project.market,workspace:'action-center'});out.append(review);
+   json.disabled=false;html.disabled=false;
+  }));compare.disabled=true;
+  from.addEventListener('change',clear);to.addEventListener('change',clear);
+  panel.addEventListener('toggle',()=>{if(!panel.open||!current()||loaded)return;loaded=true;void run(async()=>{
+   const response=await request(base+'/versions?'+new URLSearchParams({market:project.market}));
+   if(!response||!current()){loaded=false;return;}
+   for(const row of response.data)for(const menu of [from,to]){
+    const label='v'+row.version+(row.status==='version_only'?' · 仅版本':row.status==='current'?' · 当前':'');
+    menu.append(new Option(label,String(row.version)));
+   }
+   from.selectedIndex=Math.min(1,from.options.length-1);compare.disabled=from.options.length<2;
+   if(compare.disabled)out.textContent='至少两个项目版本才能对照。';
+  });});
+  toolbar.append(a,b,compare,json,html);panel.append(toolbar,out);host.append(panel);
+ }
  function installRecovery(host,request,run,scope){
   const panel=document.createElement('details');panel.dataset.snapshotRecovery='';panel.append(text('summary','数据健康与单文件恢复'),text('p','仅检查当前期权标的；有身份和Hash完整匹配的备份才可预览恢复，损坏原件保留。其他市场使用上方覆盖与来源检查。'));
   const out=document.createElement('div');out.dataset.recoveryOutput='';let preview=null,revision=0;
@@ -66,5 +127,5 @@
  document.addEventListener('visibilitychange',()=>{if(document.hidden)diagnosticsController?.abort();});
  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',installDiagnostics,{once:true});else installDiagnostics();
  root.MoneyRuntimeDiagnostics={connectionTimings,install:installDiagnostics};
- root.MoneyResearchAssistance={renderGaps,installRetrospective,installRecovery};
+ root.MoneyResearchAssistance={renderGaps,installRetrospective,installProjectVersions,installRecovery};
 })(window);

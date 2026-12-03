@@ -38,11 +38,11 @@ const marketFor=(instrument:string):Market=>instrument.startsWith('stock:')?'sto
 const storedTime=(value:unknown)=>value instanceof Date?value.getTime():parseEvidenceTimestamp(/^\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:\.\d{1,3})?$/.test(String(value??''))?String(value).replace(' ','T')+'Z':String(value??''));
 const iso=(time:number)=>new Date(time).toISOString();
 
-export function listSimulationMarkReferences(account:Account,catalog:Pick<DataLakeCatalog,'resolveInstrument'|'listSnapshots'>){
+export function listSimulationMarkReferences(account:Account,catalog:Pick<DataLakeCatalog,'resolveInstrument'|'listSnapshots'>,asOfTo?:string){
  const positions=account.positions.slice(0,20).map(position=>{
   const {instrument,quantity}=position,market=marketFor(instrument);
   const identity=market===position.market&&symbolPattern.test(instrument)?catalog.resolveInstrument(market,instrument):null;
-  const refs=identity?.id===instrument?catalog.listSnapshots({market,instrument:identity.symbol,limit:50}).filter(
+  const refs=identity?.id===instrument?catalog.listSnapshots({market,instrument:identity.symbol,limit:50,asOfTo}).filter(
    row=>row.dataset==='bars'&&refPattern.test(row.id)&&hex.test(row.contentHash)
   ).slice(0,12).map(row=>({id:row.id,contentHash:row.contentHash,asOf:row.asOf,timeframe:row.timeframe,source:row.source})):[];
   return {instrument,market,quantity,refs};

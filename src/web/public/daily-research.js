@@ -38,7 +38,95 @@
   };
  }
  const scopeQuery=()=>new URLSearchParams({market:market.value});
- const rootUrl=kind=>'/'+('?'+new URLSearchParams({market:market.value,workspace:kind}));
+ const rootUrl=(kind,instrument)=>'/?'+new URLSearchParams({market:market.value,workspace:kind,...(instrument?{instrument}:{})});
+ const quick=get('desk-quick'),full=get('desk-full'),quickToggle=get('desk-quick-toggle'),quickFilter=get('desk-quick-filter');
+ const quickResults=get('desk-quick-results'),quickKey='mm-daily-quick-return-v1';
+ let quickMode=false,quickData=null;
+ const filters=['all','moves','events','reviews'];
+ function restoreQuickTarget(){
+  try{
+   const saved=JSON.parse(sessionStorage.getItem(quickKey)||'null');
+   if(!saved||!quickMode||saved.market!==market.value||saved.filter!==quickFilter.value)return;
+   sessionStorage.removeItem(quickKey);
+   requestAnimationFrame(()=>{const anchor=[...quickResults.querySelectorAll('[data-quick-focus]')].find(node=>node.dataset.quickFocus===saved.focus);
+    (anchor||quickFilter).focus({preventScroll:true});if(Number.isFinite(saved.scroll))window.scrollTo({top:Math.max(0,saved.scroll),behavior:'instant'});});
+  }catch{}
+ }
+ function quickLink(title,url,id){
+  const link=el('a',title);link.href=url;link.dataset.quickFocus=id;
+  link.addEventListener('click',event=>{
+   if(event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
+   try{sessionStorage.setItem(quickKey,JSON.stringify({market:market.value,filter:quickFilter.value,focus:id,scroll:Math.max(0,scrollY||0)}));}catch{}
+  });
+  return link;
+ }
+ function updateQuickUrl(){
+  const url=new URL(location.href);url.searchParams.set('market',market.value);
+  if(quickMode){url.searchParams.set('mode','quick');url.searchParams.set('filter',quickFilter.value);}
+  else{url.searchParams.delete('mode');url.searchParams.delete('filter');}
+  history.replaceState(history.state,'',url);
+ }
+ function renderQuick(){
+  if(!quickMode||!quickData)return;
+  const {moves,events,desk}=quickData,filter=quickFilter.value,blocks=[];
+  if(filter==='all'||filter==='moves'){
+   const block=el('section',undefined,'card stack');block.append(el('h2','自选异动'),el('p',moves.reason,'muted'));
+   if(moves.count!==null)block.append(el('small','可核对 '+moves.covered+' / '+moves.count+' · 阈值 '+moves.thresholdPct+'%'));
+   const active=moves.rows.filter(row=>row.status==='move'),unknown=moves.rows.filter(row=>row.status==='unknown'||row.status==='stale');
+   if(!active.length)block.append(el('p',moves.status==='available'?'核验样本内没有达到阈值的异动。':'目前没有足够证据判断全部自选异动。','muted'));
+   cleanList(block,active.concat(unknown),row=>{
+    const li=el('li',undefined,'stack'),ref=row.reference;
+    li.append(el('strong',row.instrument+' · '+(row.status==='move'?(row.movePct>=0?'+':'')+row.movePct.toFixed(2)+'%':row.status==='stale'?'快照较旧':'未知')),el('small',row.reason));
+    if(ref)li.append(el('small',ref.source+' · '+ref.from.slice(0,10)+' → '+ref.to.slice(0,10)+' · '+ref.currency+' · '+ref.adjustment));
+    const links=el('div',undefined,'row');
+    if(['stocks','crypto'].includes(market.value))links.append(quickLink('打开标的图表',rootUrl(market.value==='stocks'?'stock-quotes':'crypto-quotes',row.instrument),'chart:'+row.instrument));
+    if(ref)links.append(quickLink('查看固定证据','/api/research/evidence-governance/proof?'+new URLSearchParams({market:market.value,instrument:row.instrument,timeframe:'1d',snapshotId:ref.id}),'evidence:'+row.instrument));
+    li.append(links);return li;
+   });
+   blocks.push(block);
+  }
+  if(filter==='all'||filter==='events'){
+   const block=el('section',undefined,'card stack');block.append(el('h2','临近自选事件'));
+   const now=Date.parse(desk.asOf),soon=(events?.rows||[]).filter(row=>row.phase==='planned'&&row.watchlist&&Date.parse(row.scheduledAt)<=now+7*86400000)
+    .sort((a,b)=>Date.parse(a.scheduledAt)-Date.parse(b.scheduledAt)).slice(0,8);
+   if(!events?.calendar)block.append(el('p','当前市场没有可核验的近期保存日历；事件保持未知。','muted'));
+   else if(!soon.length)block.append(el('p','已保存日历的可读范围内没有符合条件的自选事件。','muted'));
+   cleanList(block,soon,row=>{
+    const li=el('li',undefined,'stack');li.append(el('strong',row.title),el('small',responseDate(row.scheduledAt)+' · '+(row.source||'来源未知')),
+     quickLink('打开标的图表',rootUrl('stock-quotes','stock:us:'+row.symbol),'event:'+row.id));return li;
+   });
+   blocks.push(block);
+  }
+  if(filter==='all'||filter==='reviews'){
+   const block=el('section',undefined,'card stack');block.append(el('h2','待复查论点'));
+   const source=desk.thesisReviews,rows=source?.rows??[];
+   if(!source||source.status==='partial'||source.status==='unavailable')block.append(el('p',source?.reason||'论点复查证据暂不可读取。','muted'));
+   else if(!rows.length)block.append(el('p','已读取的项目中没有发现证据变化的论点。','muted'));
+   if(source?.count>rows.length)block.append(el('small','显示 '+rows.length+' / '+source.count+' 项'));
+   cleanList(block,rows,row=>{
+    const li=el('li',undefined,'stack'),open=quickLink('查看固定论点','/research-daily?'+new URLSearchParams({
+     market:market.value,project:row.id,thesis:String(row.thesis.version)}),'thesis:'+row.id);
+    li.append(el('strong',row.title),el('small','论点 v'+row.thesis.version+' · '+row.thesis.affected+' 项条件需复查'),open);return li;
+   });
+   block.append(quickLink('打开复查队列',rootUrl('action-center'),'reviews'),quickLink('打开决策日记',rootUrl('decision-intelligence')+'#decision-journal-list','journal'));
+   blocks.push(block);
+  }
+  quickResults.replaceChildren(...blocks);
+ }
+ function setQuick(on){
+  quickMode=on;quick.hidden=!on;full.hidden=on;quickToggle.setAttribute('aria-pressed',String(on));quickToggle.textContent=on?'返回完整研究':'快速研究';
+  updateQuickUrl();
+ }
+ async function loadQuick(){
+  const scope=market.value,params=scopeQuery();
+  quickData=null;quickResults.replaceChildren();get('desk-day').textContent='';
+  const [desk,moves,events]=await Promise.all([api('/daily?'+params+'&quick=1'),api('/quick?'+params)
+   .catch(()=>({count:null,covered:0,rows:[],status:'unavailable',reason:'保存的自选异动暂不可读取。'})),
+   scope==='stocks'?api('/calendar-review').catch(()=>null):null]);
+  if(!quickMode||market.value!==scope||desk.market!==scope||moves.market&&moves.market!==scope)return;
+  get('desk-day').textContent=desk.day+' · 上海时间';
+  quickData={desk,moves,events};renderQuick();
+ }
  function section(title,source,empty){
   const block=el('section',undefined,'card stack');block.append(el('h2',title));
   if(source.status==='unavailable'||source.status==='partial')block.append(el('p',source.reason||'当前覆盖不可核验。','muted'));
@@ -194,6 +282,7 @@
   renderCalendar(await api('/calendar-review?'+params));
  }));
  async function load(){
+  if(quickMode){await loadQuick();return;}
   calendar.hidden=market.value!=='stocks';
   if(calendar.hidden){calendarRows.replaceChildren();calendarAccount.value='';}
   const prior=project.value, list=await api('/api/research/projects?'+scopeQuery());
@@ -202,13 +291,26 @@
   await Promise.all([refreshDaily(),loadThesis()]);
  }
  market.addEventListener('change',work(load));
+ market.addEventListener('change',updateQuickUrl);
+ quickToggle.addEventListener('click',work(async()=>{setQuick(!quickMode);await load();}));
+ quickFilter.addEventListener('change',()=>{updateQuickUrl();renderQuick();});
  project.addEventListener('change',work(()=>loadThesis()));
  get('desk-refresh').addEventListener('click',work(load));
  if(location.hash==='#calendar')calendar.open=true;
  async function start(){
   const session=await api('/api/auth/status');
   if(!session.loggedIn||session.role!=='admin'){location.href='/login?next=%2Fresearch-daily';return;}
-  csrf=session.csrfToken;host.hidden=false;await load();notice();
+  csrf=session.csrfToken;const params=new URLSearchParams(location.search);
+  if([...market.options].some(row=>row.value===params.get('market')))market.value=params.get('market');
+  if(filters.includes(params.get('filter')))quickFilter.value=params.get('filter');
+  if(params.get('mode')==='quick')setQuick(true);
+  host.hidden=false;await load();notice();restoreQuickTarget();
+  if(!quickMode&&params.get('project')&&[...project.options].some(row=>row.value===params.get('project'))){
+   project.value=params.get('project');
+   await loadThesis(/^\d{1,2}$/.test(params.get('thesis')||'')?Number(params.get('thesis')):undefined);
+   target.querySelector('h3')?.focus();
+  }
  }
+ window.addEventListener('pageshow',event=>{if(event.persisted)restoreQuickTarget();});
  start().catch(error=>notice(error.message||'研究工作台暂时不可用',true));
 })();

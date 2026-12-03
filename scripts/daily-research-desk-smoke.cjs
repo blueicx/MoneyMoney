@@ -5,7 +5,7 @@ process.env.MONEYMONEY_DATA_DIR=dir;
 require('../tests/helpers/offline-drill-guard.cjs');
 const market='stocks',instrument='stock:us:AAPL',studyId='isolated-daily-study',evId='ev_daily_desk_fixture';
 const calendarCache=path.join(dir,'upcoming-events.cache.json');
-function fixture(){
+async function fixture(){
  const {stateStore}=require('../dist/storage/sqlite-state'),{ResearchProjectStore}=require('../dist/features/research-projects');
  const {createEvidenceSnapshot,verifyEvidenceSnapshotHash}=require('../dist/features/decision-intelligence');
  const {decisionIntelligenceStore}=require('../dist/features/decision-intelligence-store');
@@ -15,6 +15,13 @@ function fixture(){
  const {UnifiedAlertStore}=require('../dist/features/unified-alerts');
  const {dataLakeCatalog:catalog}=require('../dist/storage/data-lake');
  catalog.registerInstrument({type:'stock',venue:'us',symbol:'AAPL'});
+ const day=86400000,today=Math.floor(Date.now()/day)*day,iso=ms=>new Date(ms).toISOString();
+ await catalog.stageBars({market,dataset:'bars',instrument:'AAPL',timeframe:'1d',source:'Isolated desk daily bars',
+  publishedAt:iso(today-day/2),adjustment:'unadjusted',units:{price:'USD'},rows:[100,104].map((close,index)=>({
+   timestamp:iso(today-(3-index)*day),open:close,high:close+1,low:close-1,close,volume:1000
+  }))});
+ const observed=await catalog.queryBarsAsOf({market,instrument,timeframe:'1d',asOf:iso(Date.now()+1000),availability:'observed'});
+ assert.equal(observed.dataStatus,'historical',JSON.stringify(observed));
  const at='2026-01-01T00:00:00.000Z';
  const snapshot=decisionIntelligenceStore.saveEvidence(createEvidenceSnapshot({id:evId,market,instrument,workspace:'event-intelligence',
    dataStatus:'historical',source:{id:'isolated-research-evidence',name:'local fixture'},observedAt:at,fetchedAt:at,fields:{value:1}}));
@@ -31,8 +38,9 @@ function fixture(){
  const fetchedAt=new Date().toISOString(),scheduledAt=new Date(Date.now()-60000).toISOString();
  fs.writeFileSync(calendarCache,JSON.stringify({fetchedAt,startDate:scheduledAt.slice(0,10),endDate:new Date(Date.now()+7*86400000).toISOString().slice(0,10),
   events:[{id:'desk-calendar-aapl',title:'AAPL 测试财报',symbol:'AAPL',country:'US',category:'earnings',source:'隔离日历',
-   scheduledAt,date:scheduledAt,retrievedAt:fetchedAt,actual:null}]}));
- stateStore.close();catalog.close();return project;
+   scheduledAt,date:scheduledAt,retrievedAt:fetchedAt,actual:null},{id:'desk-planned-aapl',title:'AAPL 下次财报',symbol:'AAPL',country:'US',category:'earnings',
+   source:'隔离日历',scheduledAt:iso(Date.now()+day),date:iso(Date.now()+day),retrievedAt:fetchedAt,actual:null}]}));
+ stateStore.close();catalog.close();return {project,snapshotId:observed.snapshot.id};
 }
 async function port(){
  const s=net.createServer();await new Promise((resolve,reject)=>{s.once('error',reject);s.listen(0,'127.0.0.1',resolve);});
@@ -41,7 +49,7 @@ async function port(){
 async function main(){
  let child,browser,page;const output=fs.openSync(path.join(dir,'server.log'),'a');
  try{
-  const project=fixture(),appPort=await port(),base='http://127.0.0.1:'+appPort,root='/api/research/desk';
+  const {project,snapshotId}=await fixture(),appPort=await port(),base='http://127.0.0.1:'+appPort,root='/api/research/desk';
   const env={...process.env,APP_HOST:'127.0.0.1',APP_PORT:String(appPort),MONEYMONEY_LOGIN_USER:'daily-fixture',
    MONEYMONEY_LOGIN_PASS:'daily-research-test-only',MONEYMONEY_JWT_SECRET:'isolated-daily-desk-fixture-key-2026',
    AI_PAPER_TRADING_ENABLED:'false',TELEGRAM_NETWORK_ENABLED:'false',TELEGRAM_POLLING_ENABLED:'false',MONEYMONEY_KLINE_STREAM_ENABLED:'false'};
@@ -114,8 +122,8 @@ async function main(){
   const context=await page.request.get(contextUrl+'?account=desk-sim');
   assert.match(context.headers()['cache-control'],/private, no-store/);
   const contextData=await data(context);
-  assert.equal(contextData.simulation.revision,0);assert.deepEqual(contextData.rows.map(row=>row.id),['desk-calendar-aapl']);
-  assert.equal(contextData.rows[0].phase,'past_unconfirmed');
+  assert.equal(contextData.simulation.revision,0);assert.deepEqual(contextData.rows.map(row=>row.id).sort(),['desk-calendar-aapl','desk-planned-aapl']);
+  assert.equal(contextData.rows.find(row=>row.id==='desk-calendar-aapl').phase,'past_unconfirmed');
   await page.getByText('自选与模拟持仓事件日历',{exact:true}).click();
   const accountField=page.getByLabel('模拟账户编号（可选）');
   await accountField.fill('not-found');
@@ -127,8 +135,30 @@ async function main(){
   await page.getByText('AAPL 测试财报 · 自选',{exact:true}).waitFor();
   await page.getByText('计划时间已过，结果未确认',{exact:false}).waitFor();
   await page.setViewportSize({width:390,height:850});
-  await page.getByText('查看人工检查事项',{exact:true}).tap();
+  await page.getByRole('listitem').filter({hasText:'AAPL 测试财报'}).getByText('查看人工检查事项',{exact:true}).tap();
   await page.getByText('先核实是否发生及是否修订',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'快速研究',exact:true}).tap();
+  await page.getByText('AAPL 下次财报',{exact:true}).waitFor();
+  await page.locator('#desk-quick-filter').selectOption('moves');
+  await page.locator('#desk-quick-results').getByText(instrument+' · +4.00%',{exact:true}).waitFor();
+  const evidenceLink=page.locator('[data-quick-focus="evidence:'+instrument+'"]');
+  assert.equal(new URL(await evidenceLink.getAttribute('href'),base).searchParams.get('snapshotId'),snapshotId);
+  const chartLink=page.locator('[data-quick-focus="chart:'+instrument+'"]');
+  await page.setViewportSize({width:390,height:520});
+  await chartLink.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
+  await chartLink.focus();
+  const scroll=await page.evaluate(()=>scrollY);
+  assert.ok(scroll>0,'back navigation must restore a non-zero saved position');
+  await Promise.all([page.waitForURL(u=>u.pathname==='/'&&u.searchParams.get('instrument')===instrument),chartLink.press('Enter')]);
+  await page.goBack();
+  await page.waitForFunction(args=>document.activeElement?.dataset.quickFocus===args.focus&&Math.abs(scrollY-args.scroll)<=2,
+   {focus:'chart:'+instrument,scroll});
+  assert.equal(await page.locator('#desk-market').inputValue(),'stocks');
+  assert.equal(await page.locator('#desk-quick-filter').inputValue(),'moves');
+  await page.locator('#desk-market').selectOption('options');
+  await page.getByText('目前没有足够证据判断全部自选异动。',{exact:true}).waitFor();
+  assert.equal(await chartLink.count(),0);
+  await page.locator('#desk-market').selectOption('stocks');await chartLink.waitFor();
   for(const theme of ['light','dark','money'])for(const width of [375,390,1003,1440]){
    await page.setViewportSize({width,height:850});await page.getByLabel('主题').selectOption(theme);
    assert.equal(await page.evaluate(()=>document.documentElement.dataset.theme),theme);
@@ -137,12 +167,13 @@ async function main(){
   }
   const guest=await browser.newContext();await guest.request.post(base+'/api/auth/guest');
   assert.equal((await guest.request.get(base+root+'/daily?market=stocks')).status(),403);
+  assert.equal((await guest.request.get(base+root+'/quick?market=stocks')).status(),403);
   assert.equal((await guest.request.get(contextUrl+'?account=desk-sim')).status(),403);
   assert.deepEqual(fs.readFileSync(calendarCache),calendarBytes);
   assert.deepEqual(await data(page.request.get(base+'/api/paper/ledger')),before);
   assert.deepEqual(errors,[]);
   console.log(JSON.stringify({ok:true,isolated:true,appendOnly:true,preservedOldAssessments:true,revisionGraph:true,shanghaiDay:true,guestDenied:true,csrf:true,
-    calendarContext:true,calendarUnchanged:true,threeThemes:true,widths:[375,390,1003,1440],artifacts:dir}));
+    calendarContext:true,calendarUnchanged:true,quickChartBackFocus:true,quickSavedMove:true,threeThemes:true,widths:[375,390,1003,1440],artifacts:dir}));
  }catch(error){await page?.screenshot({path:path.join(dir,'failure.png')}).catch(()=>{});console.error('Isolated artifacts: '+dir);throw error;}
  finally{await browser?.close();if(child&&child.exitCode===null&&child.signalCode===null){const closed=new Promise(resolve=>child.once('exit',resolve));child.kill();await closed;}fs.closeSync(output);}
 }

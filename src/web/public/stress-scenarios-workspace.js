@@ -4,7 +4,7 @@
  const box=document.createElement('details');box.dataset.stressScenarios='';box.innerHTML='<summary>压力情景与组合复盘</summary><section><div class="stress-toolbar"><button type="button" data-refresh>刷新快照与持仓</button><button type="button" data-list>已保存记录</button><label>记录 <select data-record><option value="">选择记录</option></select></label><button type="button" data-report disabled>打开 HTML 报告</button><button type="button" data-visual disabled>打开 9×9 BSM 热图</button><label>比较版本 <select data-record-two><option value="">选择第二条保存记录</option></select></label><button type="button" data-compare disabled>严格对齐比较</button></div><p data-status aria-live="polite"></p><div class="stress-grid"><fieldset><legend>期权多情景</legend><label>已保存期权快照 <select data-option-snapshot><option value="">选择快照</option></select></label><label>期权合约腿 <select data-leg><option value="">选择合约</option></select></label><label>腿方向 <select data-leg-action><option value="buy">买入</option><option value="sell">卖出</option></select></label><label>合约张数 <input type="number" min="1" max="100" value="1" data-leg-count></label><button type="button" data-add-leg>加入腿</button><ul data-legs></ul><label>合约乘数 <input type="number" min="1" max="100000" value="100" data-multiplier></label><div data-scenarios></div><button type="button" data-add-scenario>添加情景</button><small>每组最多12项；达到上限后添加按钮会禁用。</small><button type="button" data-save-option>保存期权比较</button><button type="button" data-add-option-position>将期权组加入组合</button></fieldset><fieldset><legend>组合压力</legend><label>冻结时点 <input type="datetime-local" data-freeze-time></label><small data-freeze-evidence>请选择保存快照；冻结时点必须不早于所选快照，系统不会补抓行情。</small><label>来源 <select data-source><option value="manual">手动假设</option><option value="paper">纸面持仓</option></select></label><label>标的 / 纸面持仓 <select data-position><option value="">选择登记标的</option></select></label><label data-price-ref-wrap>该头寸保存快照 <select data-price-ref><option value="">先选择头寸</option></select></label><label>数量 <input type="number" min="0.00000001" step="any" data-quantity></label><label>方向 <select data-direction><option value="long">多头</option><option value="short">假设空头</option></select></label><button type="button" data-add-position>加入头寸</button><ul data-positions></ul><div data-portfolio-shocks></div><button type="button" data-add-portfolio-shock>添加组合情景</button><button type="button" data-save-portfolio>保存假设组合</button></fieldset></div><div data-output></div></section>';
  root.append(box);const $=s=>box.querySelector(s),status=$('[data-status]'),out=$('[data-output]'),recordSelect=$('[data-record]'),snapshotSelect=$('[data-option-snapshot]'),legSelect=$('[data-leg]'),legsNode=$('[data-legs]'),positionsNode=$('[data-positions]');let legs=[],positions=[],chains=[],holdings=[],savedRecords=[],controller=null,epoch=0,pendingOptionSelection=null;
  const token=()=>{const c=document.cookie.match(/(?:^|;\s*)mm_csrf=([^;]+)/);return c?decodeURIComponent(c[1]):(localStorage.getItem('mm_csrf')||'');};
- async function request(url,init={}){const headers={...(init.headers||{}),...(init.body?{'Content-Type':'application/json'}:{}),...(init.method==='POST'?{'x-csrf-token':token(),'X-Request-Id':crypto.randomUUID()}:{})};const r=await fetch(url,{...init,credentials:'same-origin',cache:'no-store',signal:init.signal||controller?.signal,headers});const j=await r.json();if(!r.ok||j.success===false)throw Error(j.reason||'请求失败');return j.data;}
+ async function request(url,init={},envelope=false){const headers={...(init.headers||{}),...(init.body?{'Content-Type':'application/json'}:{}),...(init.method==='POST'?{'x-csrf-token':token(),'X-Request-Id':crypto.randomUUID()}:{})};const r=await fetch(url,{...init,credentials:'same-origin',cache:'no-store',signal:init.signal||controller?.signal,headers});const j=await r.json();if(!r.ok||j.success===false)throw Error(j.reason||'请求失败');return envelope?j:j.data;}
  const field=(label,html)=>`<label>${label} ${html}</label>`;
  const pathBox=document.createElement('details');pathBox.dataset.riskPath='';pathBox.innerHTML='<summary>多阶段风险路径 · 只读</summary><p>先选择已保存的组合压力记录；价格冲击按顺序复合，IV 和时间累加。退出折价是用户假设，现金需求缺少证据时保持未知。</p><form><div class="stress-grid"><label>期权利率 % <input type="number" step="any" min="-10" max="30" value="3" data-path-rate required></label><label>期权股息率 % <input type="number" step="any" min="0" max="30" value="1" data-path-dividend required></label><label>期权单边平仓假设费用 USD/张 <input type="number" step="any" min="0" max="1000" value="0" data-path-fee required></label></div><div data-path-stages></div><button type="button" data-path-add>添加阶段</button><button type="button" data-path-preview disabled>预览风险路径</button><button type="button" data-path-export-json disabled>导出 JSON</button><button type="button" data-path-export-html disabled>导出离线 HTML</button></form><div data-path-output aria-live="polite"></div>';
  out.before(pathBox);const pathForm=pathBox.querySelector('form'),pathStages=pathBox.querySelector('[data-path-stages]'),pathPreview=pathBox.querySelector('[data-path-preview]'),pathOut=pathBox.querySelector('[data-path-output]'),pathExportJson=pathBox.querySelector('[data-path-export-json]'),pathExportHtml=pathBox.querySelector('[data-path-export-html]');let pathGeneration=0,pathStageNumber=0,recordListGeneration=0,recordSelectionGeneration=0,currentRiskPath=null;
@@ -30,6 +30,86 @@
  let markState=null,markGeneration=0,markRequest;
  const markUrl=id=>'/api/research/simulation-journal-review/'+encodeURIComponent(id)+'/mark-attribution';
  const markText=(parent,tag,text)=>{const element=document.createElement(tag);element.textContent=text;parent.append(element);return element;};
+ const period=document.createElement('details');period.dataset.simulationPeriod='';
+ period.innerHTML='<summary>模拟组合期间收益对账</summary><p>按上方账户标识读取两个时点的已确认余额。选用同币种、未复权的固定价格；未匹配的估值保持未知。</p><form><div class="stress-grid"><label>期初（含时区）<input name="opening" required maxlength="35" placeholder="2026-11-01T16:00:00Z"></label><label>期末（含时区）<input name="closing" required maxlength="35" placeholder="2026-11-30T16:00:00Z"></label></div><button type="submit">读取期初／期末引用</button></form><div data-period-refs class="stress-grid"></div><div class="stress-toolbar"><button type="button" data-period-check disabled>计算对账</button><button type="button" data-period-json disabled>导出 JSON</button><button type="button" data-period-html disabled>导出离线 HTML</button></div><div data-period-output role="status"></div>';
+ accountBox.append(period);
+ const periodForm=period.querySelector('form'),periodLoad=period.querySelector('[type=submit]'),periodRefs=period.querySelector('[data-period-refs]'),
+  periodCheck=period.querySelector('[data-period-check]'),periodJson=period.querySelector('[data-period-json]'),
+  periodHtml=period.querySelector('[data-period-html]'),periodOut=period.querySelector('[data-period-output]');
+ let periodState=null,periodReport=null,periodRequest,periodGeneration=0;
+ const periodUrl=id=>'/api/research/simulation-journal-review/'+encodeURIComponent(id)+'/period-reconciliation';
+ function invalidatePeriod(keepRefs=false){
+  periodRequest?.abort();periodGeneration++;periodReport=null;periodOut.replaceChildren();periodJson.disabled=true;periodHtml.disabled=true;
+  if(!keepRefs){periodState=null;periodRefs.replaceChildren();}
+  periodLoad.disabled=false;periodCheck.disabled=!periodState;
+ }
+ periodForm.addEventListener('input',()=>invalidatePeriod());
+ periodRefs.addEventListener('change',()=>invalidatePeriod(true));
+ accountForm.elements.accountId.addEventListener('input',()=>invalidatePeriod());
+ periodForm.onsubmit=async event=>{
+  event.preventDefault();invalidatePeriod();
+  const id=accountForm.elements.accountId.value.trim();
+  if(!/^[A-Za-z0-9_-]{1,64}$/.test(id)){periodOut.textContent='请先填写上方的模拟账户标识。';return;}
+  const generation=periodGeneration,mine=epoch,query=new URLSearchParams({from:periodForm.elements.opening.value.trim(),to:periodForm.elements.closing.value.trim()});
+  periodLoad.disabled=true;periodOut.textContent='正在找两个时点的保存引用…';periodRequest=new AbortController();
+  try{
+   const data=await request(periodUrl(id)+'?'+query,{signal:periodRequest.signal});
+   if(periodGeneration!==generation||epoch!==mine)return;
+   if(data.accountId!==id||!Number.isSafeInteger(data.revision)||!Array.isArray(data.opening?.positions)||!Array.isArray(data.closing?.positions))throw Error('时点或账户引用不可核验');
+   periodState=data;
+   for(const [side,label] of [['opening','期初'],['closing','期末']]){
+    const point=data[side],group=document.createElement('fieldset');markText(group,'legend',label+' · '+point.asOf);periodRefs.append(group);
+    if(!point.positions.length)markText(group,'p',point.reason||'该确认时点没有持仓。');
+    for(const item of point.positions){
+     const wrapper=markText(group,'label',item.instrument+' · '+item.quantity),select=document.createElement('select');wrapper.append(select);
+     select.dataset.periodSide=side;select.dataset.instrument=item.instrument;
+     select.append(new Option(item.refs.length?'选择固定估值':'没有保存估值',''));
+     for(const r of item.refs)select.append(new Option([r.asOf,r.timeframe,r.source,r.contentHash.slice(0,12)].join(' · '),r.id));
+     select.disabled=!item.refs.length;
+    }
+    if(point.omitted)markText(group,'small','另有 '+point.omitted+' 项超过读取限额。');
+   }
+   periodOut.textContent='选择保存快照；缺少部分引用时仍可查看可核对小计。';periodCheck.disabled=false;
+  }catch(error){if(periodGeneration===generation&&error.name!=='AbortError')periodOut.textContent=error.message;}
+  finally{if(periodGeneration===generation)periodLoad.disabled=false;}
+ };
+ periodCheck.onclick=async()=>{
+  if(!periodState)return;
+  invalidatePeriod(true);
+  const generation=periodGeneration,mine=epoch,{accountId,revision}=periodState,point=side=>({asOf:periodState[side].asOf,refs:[...periodRefs.querySelectorAll('[data-period-side="'+side+'"]')].flatMap(select=>{
+   const instrument=select.dataset.instrument,r=periodState[side].positions.find(row=>row.instrument===instrument)?.refs.find(row=>row.id===select.value);
+   return r?[{instrument,id:r.id,contentHash:r.contentHash}]:[];
+  })});
+  periodCheck.disabled=true;periodRequest=new AbortController();periodOut.textContent='正在核验账本、费用和固定价格…';
+  try{
+   const value=await request(periodUrl(accountId),{method:'POST',signal:periodRequest.signal,body:JSON.stringify({journalRevision:revision,opening:point('opening'),closing:point('closing')})},true);
+   if(periodGeneration!==generation||epoch!==mine)return;
+   const data=value.data;
+   if(data.accountId!==accountId||data.journalRevision!==revision||data.executionEnabled!==false||!value.reportHtml?.includes(data.contentHash))throw Error('对账报告与模拟账本版本不一致');
+   periodReport=value;periodOut.replaceChildren();markText(periodOut,'p','原币种 '+data.currency+' · 账本 v'+revision);
+   const list=document.createElement('dl');periodOut.append(list);
+   for(const [field,label] of Object.entries({openingEquity:'期初净值',closingEquity:'期末净值',netExternalFlow:'账本内净外部资金流',netCashAndMarkChange:'扣除资金流后的变动',
+     priceContribution:'价格贡献',feeContribution:'已记费用',dividends:'股息',corporateActionAdjustment:'公司行动',unexplained:'账本未解释差额'})){
+    markText(list,'dt',label);markText(list,'dd',data.totals[field]??'未知');
+   }
+   for(const [label,point] of [['期初',data.opening],['期末',data.closing]]){
+    const info=document.createElement('details');markText(info,'summary',label+'证据与可核对小计');periodOut.append(info);
+    if(point.attribution)markText(info,'p','已估值小计 '+point.attribution.totals.pricedSubtotal+' · 现金 '+point.attribution.totals.cash);
+    if(point.reason)markText(info,'p',point.reason);
+    for(const row of point.attribution?.positions||[])markText(info,'p',row.instrument+' · '+(row.mark?.ref.id||'估值未知')+' · '+(row.reason||'已核验'));
+   }
+   for(const reason of data.reasons)markText(periodOut,'p',reason);
+   periodJson.disabled=false;periodHtml.disabled=false;
+  }catch(error){if(periodGeneration===generation&&error.name!=='AbortError')periodOut.textContent=error.message;}
+  finally{if(periodGeneration===generation)periodCheck.disabled=false;}
+ };
+ function downloadPeriod(html){
+  if(!periodReport)return;
+  const blob=new Blob([html?periodReport.reportHtml:JSON.stringify(periodReport.data,null,2)],{type:html?'text/html;charset=utf-8':'application/json'});
+  const link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download='moneymoney-simulation-reconciliation.'+(html?'html':'json');link.click();
+  const url=link.href;setTimeout(()=>URL.revokeObjectURL(url),1000);
+ }
+ periodJson.onclick=()=>downloadPeriod(false);periodHtml.onclick=()=>downloadPeriod(true);
  function cancelMarkRequest(){markRequest?.abort();markGeneration++;markOut.replaceChildren();markLoad.disabled=false;markPreview.disabled=!markState;}
  function resetMark(){markState=null;cancelMarkRequest();markRefs.replaceChildren();markLoad.disabled=false;}
  markAsOf.addEventListener('input',cancelMarkRequest);markRefs.addEventListener('change',cancelMarkRequest);
@@ -91,7 +171,7 @@
   }catch(error){if(generation===markGeneration&&error.name!=='AbortError')markOut.textContent=error.message;}
   finally{if(generation===markGeneration)markPreview.disabled=false;}
  };
- function clearAccount(){clearSimRebalance();accountGeneration++;accountDraft=null;activeTargetHash=null;activeAccountId=null;accountConfirm.disabled=true;accountOut.replaceChildren();accountBox.querySelector('[data-account-history-output]').replaceChildren();accountBox.querySelector('[data-account-review-output]').replaceChildren();clearReversal();resetMark();}
+ function clearAccount(){clearSimRebalance();accountGeneration++;accountDraft=null;activeTargetHash=null;activeAccountId=null;accountConfirm.disabled=true;accountOut.replaceChildren();accountBox.querySelector('[data-account-history-output]').replaceChildren();accountBox.querySelector('[data-account-review-output]').replaceChildren();clearReversal();resetMark();invalidatePeriod();}
  const simRebalanceBox=document.createElement('details');simRebalanceBox.dataset.simulationRebalance='';simRebalanceBox.innerHTML='<summary>独立模拟账户再平衡 · 只读预览</summary><p>填写模拟账户标识及每个持仓的已保存盘口证据。目标权重以基点计（10000 基点为 100%）；估值使用买一，历史盘口不能证明实际成交。</p><form><div class="stress-grid"><label>观察时点（UTC）<input name="asOf" type="datetime-local" required></label><label>冻结有效期（UTC）<input name="orderExpiresAt" type="datetime-local"></label><label>现金储备（基点）<input name="cashReserveBps" type="number" min="0" max="10000" step="1" value="1000" required></label><label>假设费用（基点）<input name="feeBps" type="number" min="0" max="10000" step="1" value="0" required></label><label>漂移阈值（基点）<input name="driftBps" type="number" min="0" max="10000" step="1" value="0" required></label><label>最小调整额<input name="minAdjustmentAmount" inputmode="decimal" value="0" required></label></div><div data-sim-rebalance-targets></div><button type="button" data-sim-rebalance-add>添加目标</button><button type="button" data-sim-rebalance-preview>预览模拟再平衡</button><button type="button" data-sim-batch-preview>预览批量冻结</button><button type="button" data-sim-batch-confirm disabled>确认批量冻结</button></form><div data-sim-rebalance-output aria-live="polite"></div>';accountBox.after(simRebalanceBox);
  const simRebalanceForm=simRebalanceBox.querySelector('form'),simTargets=simRebalanceBox.querySelector('[data-sim-rebalance-targets]'),simRebalanceOut=simRebalanceBox.querySelector('[data-sim-rebalance-output]'),simBatchConfirm=simRebalanceBox.querySelector('[data-sim-batch-confirm]');let simRebalanceGeneration=0,simBatchDraft=null;
  function clearSimRebalance(){simRebalanceGeneration++;simBatchDraft=null;simBatchConfirm.disabled=true;simRebalanceOut.replaceChildren();}

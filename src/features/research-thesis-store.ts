@@ -148,6 +148,13 @@ export class ResearchThesisStore {
       return event;
     });
   }
+  versionLinks(market:MarketId,projectId:string){
+    this.project(market,projectId);
+    return this.ledger(market,projectId).events.flatMap(row=>row.kind==='revise'?[{
+      id:projectId+'/thesis/'+row.thesis.version,version:row.thesis.version,statement:row.thesis.statement,
+      linkIds:[...new Set(row.thesis.conditions.flatMap(condition=>condition.links.map(ref=>ref.linkId)))]
+    }]:[]);
+  }
   read(market:MarketId,projectId:string,revision?:number){
     scopeId(market,projectId);
     const p=this.project(market,projectId),doc=this.ledger(market,projectId);

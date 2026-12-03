@@ -44,8 +44,54 @@ async function checkMarkAttribution(page,context,simAccount,csrf){
  await page.evaluate(value=>value===null?document.documentElement.removeAttribute('data-theme'):document.documentElement.setAttribute('data-theme',value),originalTheme);
  assert.deepEqual((await (await context.request.get(journal)).json()).data,before,'marked return leaves the simulation account unchanged');
  assert.equal((await context.request.post(url,{data:{accountId:'other',journalRevision:before.revision,refs:[]},headers:{'x-csrf-token':csrf}})).status(),400);
+ await checkPeriodReconciliation(page,context,simAccount,csrf,journal,before);
  const guest=await page.context().browser().newContext();try{assert.equal((await guest.request.post(base+'/api/auth/guest')).status(),200);assert.equal((await guest.request.get(url)).status(),403);assert.equal((await guest.request.post(url,{data:{}})).status(),403);}finally{await guest.close();}
  await page.setViewportSize({width:1440,height:1000});
+}
+async function checkPeriodReconciliation(page,context,simAccount,csrf,journal,before){
+ const url=base+'/api/research/simulation-journal-review/browser-demo/period-reconciliation';
+ const history=(await (await context.request.get(journal+'/history')).json()).data;
+ const opening=new Date(Date.parse(history.entries[0].confirmedAt)-1).toISOString(),closing=new Date().toISOString();
+ assert.equal((await context.request.post(url,{data:{}})).status(),403);
+ const period=simAccount.locator('[data-simulation-period]');await period.locator(':scope > summary').click();
+ await period.locator('[name=opening]').fill(opening);await period.locator('[name=closing]').fill(closing);
+ await period.getByRole('button',{name:'读取期初／期末引用'}).click();
+ const select=period.locator('[data-period-side=closing][data-instrument="stock:us:MSFT"]');
+ await select.locator('option[value="'+fixture.markSnapshotId+'"]').waitFor({state:'attached'});
+ const output=period.locator('[data-period-output]'),check=period.locator('[data-period-check]');
+ await check.click();await output.getByText('期末证据与可核对小计',{exact:true}).waitFor();
+ assert.match(await output.innerText(),/期末净值\s+未知/);
+ await select.selectOption(fixture.markSnapshotId);
+ await page.setViewportSize({width:390,height:844});
+ await check.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
+ const [reply]=await Promise.all([page.waitForResponse(r=>r.url()===url&&r.request().method()==='POST'),check.tap()]);
+ assert.equal(reply.status(),200,await reply.text());
+ const report=(await reply.json()).data;
+ assert.equal(report.opening.revision,0);assert.equal(report.closing.revision,before.revision);
+ assert.equal(report.totals.feeContribution,'-0.1301');assert.equal(report.totals.unexplained,'0');
+ assert.equal(report.totals.dividends,null);assert.equal(report.totals.corporateActionAdjustment,null);
+ const files={};
+ for(const format of ['json','html']){
+  const control=period.locator('[data-period-'+format+']');
+  await control.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
+  assert.ok(await control.evaluate(el=>{const r=el.getBoundingClientRect(),hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return hit===el||el.contains(hit);}));
+  const [download]=await Promise.all([page.waitForEvent('download'),control.tap()]);files[format]=path.join(data,'simulation-period.'+format);await download.saveAs(files[format]);
+ }
+ assert.equal(JSON.parse(fs.readFileSync(files.json,'utf8')).contentHash,report.contentHash);
+ const offline=await context.browser().newContext({offline:true});
+ try{
+  const saved=await offline.newPage();await saved.goto('file:///'+files.html.replaceAll('\\','/'));
+  assert.match(await saved.locator('body').innerText(),new RegExp(report.contentHash));
+  await saved.pdf({path:path.join(data,'simulation-period.pdf'),format:'A4'});
+ }finally{await offline.close();}
+ for(const theme of ['light','dark','money'])for(const width of [375,390,1003,1440]){
+  await page.setViewportSize({width,height:844});await page.evaluate(t=>document.documentElement.setAttribute('data-theme',t),theme);
+  assert.ok(await period.evaluate(el=>el.scrollWidth<=el.clientWidth+1),theme+' '+width+' period reconciliation');
+ }
+ const guest=await context.browser().newContext();try{
+  await guest.request.post(base+'/api/auth/guest');assert.equal((await guest.request.get(url)).status(),403);
+ }finally{await guest.close();}
+ assert.deepEqual((await (await context.request.get(journal)).json()).data,before);
 }
 async function main(){let browser;try{
  let ready=false;for(let i=0;i<100;i++){if(child.exitCode!==null)throw Error('isolated service exited');try{if((await fetch(base+'/api/health/live')).ok){ready=true;break;}}catch{}await new Promise(r=>setTimeout(r,200));}assert.ok(ready);

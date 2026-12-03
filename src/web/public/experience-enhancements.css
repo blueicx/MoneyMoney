@@ -457,9 +457,13 @@ html[data-mm-density="wide"] .workspace-main { padding-inline: clamp(18px,2vw,38
 #research-methodology ul { padding-inline-start: 1.25rem; }
 #research-methodology small { display: block; color: var(--text-secondary); margin-block-start: 8px; }
 
-[data-simulation-mark-attribution] { min-width: 0; overflow-wrap: anywhere; }
-[data-simulation-mark-attribution] label { display: grid; min-width: 0; gap: 4px; margin-block: 8px; }
-[data-simulation-mark-attribution] :is(select, input) { width: 100%; min-width: 0; max-width: 100%; }
+:is([data-simulation-mark-attribution], [data-simulation-period], [data-project-versions]) { min-width: 0; overflow-wrap: anywhere; }
+:is([data-simulation-mark-attribution], [data-simulation-period], [data-project-versions]) label { display: grid; min-width: 0; gap: 4px; margin-block: 8px; }
+:is([data-simulation-mark-attribution], [data-simulation-period], [data-project-versions]) :is(select, input) { width: 100%; min-width: 0; max-width: 100%; }
+[data-simulation-period] .stress-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); }
+[data-simulation-period] fieldset { min-width: 0; margin-inline: 0; }
+[data-project-versions] [data-version-toolbar] { display: flex; flex-wrap: wrap; align-items: end; gap: .45rem .6rem; }
+[data-project-versions] [data-version-toolbar] label { margin: 0; }
 [data-mark-output] [data-mark-totals] {
   display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,112px),1fr)); gap: 6px; margin-block: 6px 10px;
 }
@@ -536,7 +540,7 @@ html[data-mm-density="wide"] .workspace-main { padding-inline: clamp(18px,2vw,38
 }
 @media (pointer: coarse) { [data-local-report-plans] button { min-height: 44px; } }
 @media (max-width: 600px) {
-  [data-simulation-mark-attribution] :is(button, select, input) { min-height: 44px; }
+  :is([data-simulation-mark-attribution], [data-simulation-period], [data-project-versions]) :is(button, select, input) { min-height: 44px; }
   [data-project-template-wizard] :is(button, select, [data-project-template-ack-label]), [data-project-template-pinned] button { min-height: 44px; }
   [data-research-diagnostics] :is(button, select, input) { min-height: 44px; }
 }

@@ -6,6 +6,7 @@ import {preserveResearchSummary} from './research-summary';
 import {buildProjectReport,renderProjectReport} from './project-retrospective-report';
 import {getResearchTemplate} from './research-templates';
 import type {WorkspaceSearchDocument} from './workspace-search';
+import {compareResearchProjectVersions,freezeResearchProjectVersion,verifyProjectVersionEvidence,type ProjectVersionEvidence} from './research-project-version-comparison';
 
 const markets=['stocks','options','crypto','prediction'];
 const kinds=['evidence','partition','experiment','decision','signal','strategy','account','event','task','study','condition-hit','project-conclusion'];
@@ -22,6 +23,10 @@ export interface ResearchProject {
  timeline:Array<{id:string;at:string;action:string;referenceId?:string}>;
 }
 const digest=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
+const versionIndexKey=(id:string)=>'research-project-versions:v1:'+id;
+const versionKey=(id:string,version:number)=>'research-project-version:v1:'+id+':'+version;
+type VersionIndex={bytes:number;versions:Array<{version:number;at:string;hash:string|null}>};
+const maxVersionArchive=8*1024*1024;
 function text(value:unknown,label:string,max=4000){if(typeof value!=='string'||!value.trim()||value.length>max)throw Error(`${label}不能为空或超过${max}字`);return value.trim();}
 function market(value:string):MarketId {if(!markets.includes(value))throw Error('研究项目市场无效');return value as MarketId;}
 function id(value:string){if(typeof value!=='string'||!/^project_[a-f0-9-]{36}$/.test(value))throw Error('项目身份无效');return value;}
@@ -29,6 +34,43 @@ function id(value:string){if(typeof value!=='string'||!/^project_[a-f0-9-]{36}$/
 /** Project metadata and explicit lineage only; referenced business content stays in its existing store. */
 export class ResearchProjectStore {
  constructor(private store:Store,private resolve:(ref:ProjectReference)=>ProjectReferenceState|null,private now=Date.now){}
+ private versionIndex(p:ResearchProject):VersionIndex{
+  const stored=this.store.get<VersionIndex>(versionIndexKey(p.id));
+  if(!this.store.health.ok||stored&&(!Number.isSafeInteger(stored.bytes)||stored.bytes<0||stored.bytes>maxVersionArchive||
+    !Array.isArray(stored.versions)||stored.versions.length>1000||stored.versions.some((row,index)=>!Number.isSafeInteger(row.version)||
+      row.version<1||row.version>p.version||index>0&&row.version<=stored.versions[index-1].version||
+      typeof row.at!=='string'||!Number.isFinite(Date.parse(row.at))||row.hash!==null&&!/^[a-f0-9]{64}$/.test(row.hash))))
+    throw Error('项目版本目录暂不可核验');
+  return stored||{bytes:0,versions:[]};
+ }
+ private archiveVersion(p:ResearchProject){
+  const index=this.versionIndex(p),latest=index.versions.at(-1);
+  if(latest?.version===p.version)return;
+  const record=freezeResearchProjectVersion(p),size=Buffer.byteLength(JSON.stringify(record));
+  const canStore=size<=512*1024&&index.bytes+size<=maxVersionArchive;
+  if(canStore)this.store.set(versionKey(p.id,p.version),record);
+  this.store.set(versionIndexKey(p.id),{bytes:index.bytes+(canStore?size:0),versions:[...index.versions,{version:p.version,at:p.updatedAt,hash:canStore?record.contentHash:null}]});
+ }
+ versions(projectId:string){
+  const p=this.read(projectId),index=this.versionIndex(p),saved=new Map(index.versions.map(row=>[row.version,row]));
+  const legacy=p.timeline.length===p.version;
+  return Array.from({length:Math.min(1000,p.version)},(_,at)=>{
+   const version=at+1,row=saved.get(version);
+   return {version,at:row?.at??(version===p.version?p.updatedAt:legacy?p.timeline[at]?.at??null:null),
+     status:version===p.version?'current':row?.hash?'saved':'version_only'};
+  }).reverse();
+ }
+ compareVersions(projectId:string,from:number,to:number,extra:Parameters<typeof compareResearchProjectVersions>[3]={theses:null,reports:null}){
+  const p=this.read(projectId),index=this.versionIndex(p);
+  if(!Number.isSafeInteger(from)||!Number.isSafeInteger(to)||from<1||to<=from||to>p.version)throw Error('比较需要明确选择同一项目的两个版本');
+  const select=(version:number)=>{
+   const row=index.versions.find(item=>item.version===version);
+   const stored=row?.hash?this.store.get<ProjectVersionEvidence>(versionKey(p.id,version)):undefined;
+   const evidence=version===p.version?freezeResearchProjectVersion(p):stored&&stored.contentHash===row?.hash&&verifyProjectVersionEvidence(stored,p,version)?stored:null;
+   return {version,evidence,at:row?.at??(version===p.version?p.updatedAt:p.timeline.length===p.version?p.timeline[version-1]?.at??null:null)};
+  };
+  return compareResearchProjectVersions(p,select(from),select(to),extra);
+ }
  private clock(){return new Date(this.now()).toISOString();}
  private index(m:MarketId){const rows=this.store.get<string[]>('research-project-index:v1:'+market(m))||[];if(!this.store.health.ok||!Array.isArray(rows)||rows.some(r=>typeof r!=='string'))throw Error('项目索引不可核验');return rows;}
  read(projectId:string):ResearchProject {
@@ -71,11 +113,11 @@ export class ResearchProjectStore {
    templateRef=`${template.id}@${template.version}`;
   }
   const p:ResearchProject={id:'project_'+randomUUID(),market:m,title:text(input.title,'标题',160),question:text(input.question,'研究问题'),hypothesis:text(input.hypothesis,'假设'),counterEvidence:text(input.counterEvidence,'反证'),acceptance:text(input.acceptance,'验收条件'),...(templateRef?{templateRef}:{}),version:1,createdAt:at,updatedAt:at,links:[],conclusions:[],reviews:[],timeline:[{id:randomUUID(),at,action:'created'}]};
-  return this.store.transaction(()=>{const ids=this.index(m);if(ids.length>=100)throw Error('本市场研究项目已达100个，未删除旧项目');this.store.set('research-project:'+p.id,p);this.store.set('research-project-index:v1:'+m,[...ids,p.id]);this.audit(p,'created');return p;});
+  return this.store.transaction(()=>{const ids=this.index(m);if(ids.length>=100)throw Error('本市场研究项目已达100个，未删除旧项目');this.store.set('research-project:'+p.id,p);this.store.set('research-project-index:v1:'+m,[...ids,p.id]);this.archiveVersion(p);this.audit(p,'created');return p;});
  }
  private audit(p:ResearchProject,action:string){this.store.appendAudit({id:randomUUID(),action:'research-project-'+action,detail:JSON.stringify({projectId:p.id,market:p.market,version:p.version}),at:p.updatedAt});}
  private change(projectId:string,version:number,action:string,work:(p:ResearchProject)=>void) {
-  return this.store.transaction(()=>{const p=this.read(projectId);if(p.version!==version)throw Error('项目版本已变化，请刷新重试');if(p.timeline.length>=1000)throw Error('项目时间线已达上限，未删除历史');work(p);p.version++;p.updatedAt=this.clock();p.timeline.push({id:randomUUID(),at:p.updatedAt,action});this.store.set('research-project:'+p.id,p);this.audit(p,action);return structuredClone(p);});
+  return this.store.transaction(()=>{const p=this.read(projectId);if(p.version!==version)throw Error('项目版本已变化，请刷新重试');if(p.timeline.length>=1000)throw Error('项目时间线已达上限，未删除历史');this.archiveVersion(p);work(p);p.version++;p.updatedAt=this.clock();p.timeline.push({id:randomUUID(),at:p.updatedAt,action});this.store.set('research-project:'+p.id,p);this.archiveVersion(p);this.audit(p,action);return structuredClone(p);});
  }
  private reference(ref:ProjectReference):ProjectReferenceState {
   if(!ref||!kinds.includes(ref.kind)||typeof ref.id!=='string'||!ref.id.trim()||ref.id.length>200||Object.keys(ref).some(k=>!['kind','id','conclusionId'].includes(k)))throw Error('研究引用无效');

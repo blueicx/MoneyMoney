@@ -512,11 +512,12 @@ export class DataLakeCatalog {
     return { id: String(row.id), market: row.market as MarketId, instrument: String(row.instrument), dataset: String(row.dataset), timeframe: String(row.timeframe), asOf: String(row.asOf), partitionId: String(row.partitionId), contentHash: String(row.contentHash), source: row.source == null ? null : String(row.source), createdAt: String(row.createdAt) };
   }
 
-  listSnapshots(input: { market?: MarketId; instrument?: string; timeframe?: string; asOfFrom?: string; limit?: number } = {}): PointInTimeSnapshot[] {
+  listSnapshots(input: { market?: MarketId; instrument?: string; timeframe?: string; asOfFrom?: string; asOfTo?: string; limit?: number } = {}): PointInTimeSnapshot[] {
     const limit = Math.max(1, Math.min(200, Math.trunc(input.limit || 100)));
     const clauses=['dataset=?'],values:unknown[]=['bars'];
     if(input.market){clauses.push('market=?');values.push(input.market);}if(input.instrument){clauses.push('instrument=?');values.push(input.instrument);}if(input.timeframe){clauses.push('timeframe=?');values.push(input.timeframe);}
     if(input.asOfFrom){clauses.push('as_of>=?');values.push(input.asOfFrom);}
+    if(input.asOfTo){clauses.push('as_of<=?');values.push(input.asOfTo);}
     return (this.db.prepare(`SELECT id,market,instrument,dataset,timeframe,as_of AS asOf,partition_id AS partitionId,content_hash AS contentHash,source,created_at AS createdAt FROM point_in_time_snapshots WHERE ${clauses.join(' AND ')} ORDER BY as_of DESC,id LIMIT ?`).all(...values,limit) as Array<Record<string,unknown>>).map(row=>({id:String(row.id),market:row.market as MarketId,instrument:String(row.instrument),dataset:String(row.dataset),timeframe:String(row.timeframe),asOf:String(row.asOf),partitionId:String(row.partitionId),contentHash:String(row.contentHash),source:row.source==null?null:String(row.source),createdAt:String(row.createdAt)}));
   }
 

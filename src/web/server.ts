@@ -125,6 +125,7 @@ import { SimulationReplayJournal } from '../features/simulation-replay-journal';
 import { reviewSimulationJournal } from '../features/simulation-journal-review';
 import { calculateSimulationLotAttribution } from '../features/simulation-lot-attribution';
 import { listSimulationMarkReferences,previewSimulationMarkAttribution,readSimulationMark } from '../features/simulation-mark-attribution';
+import { listSimulationPeriodReferences,previewSimulationPeriodReconciliation } from '../features/simulation-period-reconciliation';
 import { createSimulationJournalReviewRouter } from './simulation-journal-review-routes';
 import { createSimulationReplayRouter } from './simulation-replay-routes';
 import { previewSavedBookDepth } from '../features/simulation-book-depth';
@@ -312,7 +313,8 @@ import { createHistoricalUniverseRouter } from './historical-universe-routes';
 import { previewSavedFactorCrossSection, previewSavedFactorRolling } from '../features/saved-factor-evidence';
 import { createInsightRouter } from './insight-routes';
 import type { WorkspaceSearchDocument } from '../features/workspace-search';
-import { REPORT_SEARCH_BYTES,scheduledReportSearchDocument } from '../features/scheduled-report-search-document';
+import { REPORT_SEARCH_BYTES,scheduledReportSearchDocument,scheduledReportVersionPins } from '../features/scheduled-report-search-document';
+import { quickResearchMoves } from '../features/quick-research-moves';
 import type { SourceHealthObservation } from '../features/source-health-dashboard';
 import { createAnalysisPreviewRouter } from './analysis-preview-routes';
 import { buildSavedSignalBoard } from '../features/saved-signal-board';
@@ -625,7 +627,29 @@ const snapshotComparisonChoices=createSnapshotComparisonStore({
 app.use('/api/research/snapshot-comparisons',createSnapshotComparisonRouter({catalog:dataLakeCatalog,choices:snapshotComparisonChoices,adminOnly,csrfValid:verifyCsrfRequest}));
 const projectReviewWorker=new ResearchProjectReviewWorker(stateStore,researchProjects,Date.now,error=>logger.warn('local project reference review failed',{reason:error instanceof Error?error.message:'本地复查失败'}));
 const telegramProjectSubscriptions=new TelegramProjectSubscriptions(stateStore,researchProjects,researchRepository,{isOwner:chat=>telegramAdminChatIds().has(chat),suppressed:chat=>!telegramInteractionBot||telegramAlertSuppressed(chat,'normal'),link:market=>buildTelegramDeepLink(process.env.PUBLIC_WEB_BASE_URL||telegramPublicBaseUrl(),{market,instrument:'',workspace:'research-lab'})});
-app.use('/api/research/projects',createResearchProjectRouter(researchProjects,()=>projectReviewWorker.status()));
+app.use('/api/research/projects',createResearchProjectRouter(researchProjects,()=>projectReviewWorker.status(),project=>{
+  let theses:ReturnType<ResearchThesisStore['versionLinks']>|null=null;
+  try{theses=researchTheses.versionLinks(project.market,project.id);}catch{/* Missing versions remain unknown. */}
+  let reports:Array<ReturnType<typeof scheduledReportVersionPins>>|null=null;
+  let reportsPartial=false;
+  try{
+    reports=[];const attempted=new Set<string>(),audit=stateStore.listAudits(1000);
+    reportsPartial=audit.length===1000;
+    for(const row of audit){
+      if(!['report-schedule-generated','report-schedule-reconciled'].includes(row.action))continue;
+      try{
+        const detail=JSON.parse(row.detail);
+        if(detail.projectId!==project.id||detail.market!==project.market||typeof detail.id!=='string'||typeof detail.window!=='string'||typeof detail.runId!=='string')continue;
+        if(attempted.has(detail.runId))continue;
+        if(attempted.size>=12){reportsPartial=true;break;}
+        attempted.add(detail.runId);
+        const archive=reportScheduleStore.archivedReport(detail.id,detail.window,detail.runId,'json',REPORT_SEARCH_BYTES);
+        reports.push(scheduledReportVersionPins(archive.bytes,{id:detail.runId,projectId:project.id,market:project.market,generatedAt:row.at}));
+      }catch{reportsPartial=true;/* Audit-only or damaged reports don't prove a fixed reference. */}
+    }
+  }catch{reports=null;}
+  return {theses,reports,reportsPartial};
+}));
 const offlineWorkpackSources=new OfflineWorkpackSources(dataLakeCatalog,id=>decisionIntelligenceStore.getEvidence(id));
 const offlineWorkpackStore=new OfflineResearchWorkpack(stateStore,{
   readProject:id=>researchProjects.read(id),
@@ -743,6 +767,10 @@ const savedReviewAdapters=createSavedReviewAdapters(reviewQueue,{
 });
 app.use('/api/research/review-queue',createReviewQueueRouter(reviewQueue,market=>savedReviewAdapters.candidates(market as MarketId),reviewLifecycle));
 app.use('/api/research/desk',createResearchThesisRouter({thesis:researchTheses,adminOnly,csrfValid:verifyCsrfRequest,
+  quick:market=>quickResearchMoves(market,Date.now(),()=>{
+    if(!stateStore.health.ok)throw Error('自选来源不可用');
+    return unifiedAlertStore.listWatchlist();
+  },dataLakeCatalog),
   calendarReview:async accountId=>buildCalendarReview(await readSavedUpcomingEventCalendar(),Date.now(),{
     watchlist:()=>{
       if(!stateStore.health.ok)throw Error('自选来源不可用');
@@ -750,7 +778,7 @@ app.use('/api/research/desk',createResearchThesisRouter({thesis:researchTheses,a
     },
     ...(accountId?{simulation:()=>simulationReplayJournal.get(accountId)}:{}),
   }),
-  desk:market=>dailyResearchDesk(market,Date.now(),{
+  desk:(market,includeThesisReviews)=>dailyResearchDesk(market,Date.now(),{
     projects:scope=>researchProjects.list(scope),
     theses:(scope,id)=>{const r=researchTheses.read(scope,id);return r.thesis?{version:r.thesis.version,
       affected:r.conditions.filter(c=>c.affectedLinkIds.length>0).length,summary:r.summary}:null;},
@@ -759,7 +787,7 @@ app.use('/api/research/desk',createResearchThesisRouter({thesis:researchTheses,a
       const all=savedReviewAdapters.candidates(scope),shown=all.slice(0,200),states=reviewLifecycle.states('admin',shown);
       return {more:all.length>shown.length,items:shown.map(row=>({...row,completed:states[row.id].completed,archived:states[row.id].archived}))};
     },
-  })}));
+  },{includeThesisReviews})}));
 const frozenAiCohorts=new AiEvaluationCohorts(stateStore,{load:createSavedCohortCaseLoader({intent:aiEvaluationLab,forecast:aiForecastLab})});
 const commonAiCases=new AiCommonCases(stateStore,{load:createSavedCohortCaseLoader({intent:aiEvaluationLab,forecast:aiForecastLab})});
 app.use('/api/research/ai-common-cases',createAiCommonCasesRouter(commonAiCases,market=>aiForecastLab.list(market).map(row=>({reference:'forecast/'+row.id,title:row.manifest.instrument+' · '+row.manifest.timeframe,status:row.status,model:row.actualModel||row.manifest.model,updatedAt:new Date(row.updatedAt).toISOString()}))));
@@ -823,17 +851,26 @@ simulationReservations=new SimulationReservationStore(stateStore,{account:id=>si
 app.use('/api/research/simulation-reservations',createSimulationReservationRouter({adminOnly,csrfValid:verifyCsrfRequest,store:simulationReservations}));
 const simulationRebalanceBatch=new SimulationRebalanceBatchStore(stateStore,{account:id=>simulationAccounts.get(id),journal:id=>simulationReplayJournal.get(id),reservationState:id=>simulationReservations.reservationState(id),reservations:simulationReservations,book:previewSimulationBook});
 app.use('/api/research/simulation-rebalance',createSimulationRebalanceRouter({adminOnly,csrfValid:verifyCsrfRequest,batch:simulationRebalanceBatch,preview:input=>stateStore.transaction(()=>previewSimulationRebalance(input,{account:simulationAccounts.get(input?.accountId),journal:simulationReplayJournal.get(input?.accountId),reservation:simulationReservations.get(input?.accountId),reservationState:simulationReservations.reservationState(input?.accountId),book:previewSimulationBook}))}));
-const readSimulationReview=(id:string)=>stateStore.transaction(()=>{
+const readSimulationPeriodContext=(id:string,checkProofs=true)=>stateStore.transaction(()=>{
  const profile=simulationAccounts.get(id),account=simulationReplayJournal.get(id);
  if(!profile||profile.contentHash!==account.accountHash||profile.account.accountId!==id)throw Error('模拟账户证据不可核验');
- const review=reviewSimulationJournal({account,history:simulationReplayJournal.history(id),reservations:simulationReservations.history(id),currency:profile.account.currency,evidenceStatuses:simulationReplayJournal.evidenceStatuses(id)});
- return {profile,account,review};
+ return {profile,account,history:simulationReplayJournal.history(id),reservations:simulationReservations.history(id),
+  evidenceStatuses:checkProofs?simulationReplayJournal.evidenceStatuses(id):{}};
 });
+const readSimulationReview=(id:string)=>{
+ const source=readSimulationPeriodContext(id);
+ return {...source,review:reviewSimulationJournal({...source,currency:source.profile.account.currency})};
+};
 const buildSimulationJournalReview=(id:string)=>readSimulationReview(id).review;
 app.use('/api/research/simulation-journal-review',createSimulationJournalReviewRouter({
  adminOnly,csrfValid:verifyCsrfRequest,review:buildSimulationJournalReview,
  attribution:id=>calculateSimulationLotAttribution(buildSimulationJournalReview(id),{method:'fifo'}),
  markReferences:id=>listSimulationMarkReferences(simulationReplayJournal.get(id),dataLakeCatalog),
+ periodReferences:(id,from,to)=>listSimulationPeriodReferences(id,from,to,{getContext:accountId=>readSimulationPeriodContext(accountId,false),
+  list:(account,cutoff)=>listSimulationMarkReferences(account,dataLakeCatalog,cutoff)}),
+ periodPreview:input=>previewSimulationPeriodReconciliation(input,{getContext:readSimulationPeriodContext,
+  loadMark:ref=>readSimulationMark(ref,dataLakeCatalog),corporateActions:selector=>dataLakeCatalog.listCorporateActionsAsOf(selector),
+  getVersion:id=>simulationReplayJournal.get(id)}),
  markPreview:input=>previewSimulationMarkAttribution(input,{getContext:readSimulationReview,loadMark:ref=>readSimulationMark(ref,dataLakeCatalog),
   corporateActions:selector=>dataLakeCatalog.listCorporateActionsAsOf(selector),getVersion:id=>simulationReplayJournal.get(id)})
 }));

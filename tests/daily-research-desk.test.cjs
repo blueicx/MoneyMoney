@@ -26,3 +26,15 @@ test('failed sources remain unavailable independently of empty successful sectio
  assert.equal(result.reviews.status,'partial');assert.equal(result.reviews.count,null);
  assert.doesNotMatch(JSON.stringify(result),/private path/);
 });
+test('quick research includes older affected theses and discloses failed checks without changing the daily project list',()=>{
+ const project=(id,market='stocks')=>({id,market,title:id,version:1,updatedAt:'2026-10-21T00:00Z',openReviews:0});
+ const deps={projects:()=>[project('old'),project('damaged'),project('other','crypto')],
+  theses:(_,id)=>{if(id==='old')return {version:2,affected:1,summary:'unknown'};throw Error(id);},
+  events:()=>[],reviews:()=>({more:false,items:[]})};
+ const daily=dailyResearchDesk('stocks',now,deps);
+ assert.equal(daily.thesisReviews,undefined);assert.deepEqual(daily.projects.rows,[]);
+ const quick=dailyResearchDesk('stocks',now,deps,{includeThesisReviews:true});
+ assert.deepEqual(quick.thesisReviews.rows.map(row=>[row.id,row.thesis.version]),[['old',2]]);
+ assert.equal(quick.thesisReviews.status,'partial');
+ assert.deepEqual(quick.projects.rows,[]);
+});
