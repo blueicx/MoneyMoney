@@ -32,3 +32,46 @@
 
 - 已测历史滚动位置读取候选，使用固定行情和 CPU 4 倍降速、80ms 延迟、750Kbps。其历史初始化时间下降，但桌面和手机首屏端到端都更慢，已撤回。对照日志为 E:/MYC/mm-2026-12-02-perf-fixed-{baseline,current,history-candidate}.log；候选补丁只保留在 E:/MYC/mm-2026-12-02-history-layout-candidate.patch。
 - 固定行情诊断使用浏览器路由，影响缓存；它不能代替原条件正式夹测，也不证明 20% 目标达成。
+
+在功能构建 `aca0493` 的隔离导出中，两项图表候选一次仅改一处，16 次采样均达到原有图表就绪状态。单位为 ms，四舍五入：
+
+| 诊断阶段 | 1440 冷 | 1440 热 | 390 冷 | 390 热 |
+| --- | ---: | ---: | ---: | ---: |
+| 对照前 | 3556 | 2596 | 3249 | 2493 |
+| 空事件时不读画布几何 | 3196 | 2680 | 3623 | 2489 |
+| 事件标记复用绘图宽度 | 2879 | 2539 | 3148 | 2501 |
+| 对照后 | 2993 | 2632 | 3225 | 2608 |
+
+两个宽度仅各一组固定行情采样，图表复用相对较快对照最多快约 3.8%／2.4%，不足以进入正式发布候选；空事件版本的手机冷启动回退。两处补丁都未进入功能分支。完整日志、隔离构建、布局追踪和退出码在 E:/MYC/mm-2026-12-03-chart-diagnostic-aca0493。
+
+## 正式首屏夹测：未通过
+
+- 功能构建 `aca0493290b6199513cf3f822ad4a0d07760798c` 与固定基线 `1987bd79f3b5482bf964294bf30bf2e9e64db7e4`。CPU 4 倍降速、80ms、750Kbps，基线—候选—基线共 36 样本。各阶段退出 0 表示完成采样；汇总判定为 `not-comparable`。
+- 桌面冷启动候选有一份空图：AAPL 1d 的 Yahoo Finance 请求触及 7 秒来源超时，应用返回不可用、零根记录。整组不可比较，不用该组数字推断速度。手机冷启动三组图均就绪，较快基线 2750.2 ms，候选 3730.2 ms，回退 35.63%。桌面热启动 598.5 → 969.3 ms，手机热启动 644.2 → 1023.2 ms，两组都超出上限。20% 冷启动目标未通过。
+- 汇总 E:/MYC/mm-2026-12-03-final-performance-aca0493/bracket.json，SHA-256：E8AD5B4BCE6B92119B2C939ED136C755740828A503D1BDF198444E8BCB93414A。无未达标的性能候选留在发布代码。
+
+## 固定构建预检
+
+- Git-free 导出目录 E:/MYC/mm-2026-12-03-final-performance-aca0493/candidate。已核验 1576 个源文件（1544 个仅换行规范化，1 个展开的 LFS 文件匹配指针），导出清单扫密通过。2066 个 dist 文件与 gzip／Brotli 变体已核验。
+- 构建指纹 `b2bb1af728aeb47d4e9114ca6c941690b9f027a5a2309a5b986501a2152ef953`。发布包和验证清单在 E:/MYC/mm-2026-12-03-release-prep，包 SHA-256：F2D8F8F167F06FC57133586E4740FB26B99F0956BA552298024E3CE9F009F896。
+- 发布预检时公网与服务器均仍为旧构建 `0fedba8`，服务 active、模式 view-only，10 个 runner 与调度配置指纹和上一发布记录一致。此处只记录预检，不表示已部署新构建。
+
+## 发布、备份及回滚 · 2026-12-03
+
+- [GitHub Actions 47066128681](https://github.com/blueicx/MoneyMoney/actions/runs/47066128681) 的 `verify` 通过，CI 的 head SHA 是 `aca0493290b6199513cf3f822ad4a0d07760798c`。没有合并默认分支。
+- 生产备份 `/opt/moneymoney/data/backups/2026-12-03T08-32-47-818Z` 核验两库、78 个文件（59 个数据湖文件），共 519240992 字节。保留原有 17 份备份，新增 1 份。清单 SHA-256 `001d843d9dc52de8402ceefe47ca93a7f035f33eca9865500e68173d0b19b99d`。15 份已登记损坏快照保持隔离，备份覆盖仍为 partial。隔离恢复校验两库、文件及表计数通过，没有还原覆盖生产。
+- 隔离回滚演练验证旧构建 `0fedba8` 在独立数据、回环端口和禁外网配置下可启动，旧生产 dist 字节没有改变。正式回滚目录 `/opt/moneymoney/dist.rollback-aca0493-20261203`，另有 `/opt/moneymoney/backups/dist-pre-aca0493-20261203`。
+- 首次发布指令因脚本 CRLF 被 Linux 拒绝，未创建切换目录、未停止旧服务。保留初次日志，以换行规范化后的同一脚本经 `bash -n` 及 SHA-256 核验后重试；发布包未改变。
+- `aca0493` 已部署，只替换 dist。生产 2066 个构建文件逐项匹配，公网版本一致，服务 active、view-only。部署前后 10 个 runner、全局调度、环境和服务配置及依赖锁文件指纹均一致。证据目录 E:/MYC/mm-2026-12-03-release-prep。
+- 发布当天，公网 39 个资源的字节数及 SHA-256 全部匹配。25 个私人读取入口分别以匿名、访客请求，50 次均拒绝（匿名 401、访客 403）。股票、期权、虚拟币和预测市场只读浏览检查及 SNDK、移动图表检查通过。分别保留 `public-assets-canary.json`、`private-endpoint-canary.json` 和 `production-canary/production-canary-report.json`。
+
+## 12 月 5 日公网 HTTPS 复查
+
+- 本机严格 HTTPS 访问收到证书过期错误。服务器 Nginx 实际呈现同一 ZeroSSL 证书，失效时点为 2026-12-04 07:59:59（上海时间）。回环健康与版本仍可读取，应用仍为 `aca0493`，Nginx 与 MoneyMoney 服务均 active。12 月 3 日公网验收记录属于当时状态。
+- 单域名 ZeroSSL 续签未通过：CA 返回 `Retry-After=86400`，客户端还原临时验证配置。现有 Let’s Encrypt 账户签发请求也未通过：父域 `bbroot.com` 达到证书配额上限，CA 指示最早重试为 2026-12-05 03:12:29（上海时间）。未安装新证书，公网 HTTPS 仍待恢复。日志 `tls-renewal-zerossl.log` 与 `tls-issue-letsencrypt.log` 保存在发布证据目录。
+
+## 固定构建 24 小时隔离验收 · 运行中
+
+- 使用夹测完成后的同一固定导出，从零启动单轮，描述符 E:/MYC/mm-seven-aca0493-24h-run.json，SHA-256：E1BC6FF1DAAC1699F4525110D236432E3CCE148EFBA18D947480950C763A3C86。
+- Run ID `d73536a2-e39c-4e43-83c5-4cdc9fe484f4`。签名、OS 进程身份、构建指纹和安装文件核验通过。四市场预热完成并进入正式计时的时点为 2026-12-05 00:10:40（上海时间）。已有原始 `soak-report.json`、`source-probes.ndjson`、`network.ndjson` 和 `supervisor.log`，均在 E:/MYC/mm-seven-aca0493-24h-supervised/runs/d73536a2-e39c-4e43-83c5-4cdc9fe484f4。
+- 该轮使用隔离回环服务，不依赖公网域名的证书。已登记跟进 `moneymoney-24-aca0493`；只有最终证据、资源滚动阈值、连续运行及真实来源均通过才接受。当前 `continuousAcceptance` 与 `publicSourceAcceptance` 尚未生成。
