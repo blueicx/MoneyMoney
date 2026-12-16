@@ -118,7 +118,13 @@ export function listAiRunnerComparisonSamples(groupId: string) { return stateSto
 export function replayAiRunnerComparisonSample(groupId: string, id: string) {
   const sample = listAiRunnerComparisonSamples(groupId).find(row => row.id === id);
   if (!sample) throw new Error('采样不存在');
-  if (sample.hash !== hash({ groupId, id: sample.id, at: sample.at, snapshots: sample.snapshots })
-    || (sample.results && sample.resultsHash !== hash(sample.results))) throw new Error('采样或输出Hash不匹配');
+  verifyAiRunnerComparisonSample(groupId,sample);
   return { sample, executionEnabled: false, modelCalls: 0, reason: '重放保存的共同输入与已记录输出；不创建订单、不调用模型，不宣称供应商seed确定性' };
+}
+
+/** Check one saved sample without re-reading the whole archive for each round. */
+export function verifyAiRunnerComparisonSample(groupId:string, sample:AiRunnerComparisonSample) {
+  if (sample.groupId!==groupId || sample.hash!==hash({groupId,id:sample.id,at:sample.at,snapshots:sample.snapshots})
+    || (sample.results && sample.resultsHash!==hash(sample.results))) throw new Error('采样或输出Hash不匹配');
+  return sample;
 }

@@ -11,6 +11,70 @@
     return {'Content-Type':'application/json',...(token ? {'x-csrf-token':decodeURIComponent(token.slice(8))} : {})};
   }
   function visible() { return !window.mm_isGuest && document.getElementById('paper-tab')?.classList.contains('active') && !document.hidden; }
+  function installInsights(panel, group, seq) {
+    if (!group) return;
+    const details=document.createElement('details');
+    details.className='mm-auto-notes';details.dataset.comparisonInsights='';
+    const title=document.createElement('summary'), output=document.createElement('div');
+    title.textContent='转化漏斗、错失机会与策略挑战';
+    output.setAttribute('role','status');
+    details.append(title,output);
+    panel.querySelector('[data-auto-diagnostics]').after(details);
+    let loaded=false;
+    details.addEventListener('toggle',async()=>{
+      if(!details.open || loaded || seq!==version || !visible())return;
+      loaded=true;output.textContent='正在核验本代次的保存记录…';
+      try {
+        const params=new URLSearchParams({market:group.market,groupId:group.groupId,generation:String(group.generation)});
+        const response=await fetch('/api/ai-runners/comparisons/automatic/insights?'+params,{cache:'no-store',signal:controller.signal});
+        const {success,data,reason}=await response.json();
+        if(seq!==version || !visible() || !details.isConnected)return;
+        if(!response.ok || !success)throw Error(reason||'对照历史暂不可用');
+        if(data.market!==group.market || data.groupId!==group.groupId || data.generation!==group.generation)throw Error('对照版本已变更，请刷新');
+        output.replaceChildren();
+        const line=(value,tag='p')=>{const node=document.createElement(tag);node.textContent=value;output.append(node);return node;};
+        const {funnel:f,challenge:c}=data;
+        line('第 '+group.generation+' 代 · '+(data.truncated?'最近 ':'')+data.total+' 轮 · 仅读取保存证据');
+        if(!data.total){line('此代次暂无调度记录。其他代次请查阅下方历史。');return;}
+        line('调度 '+f.scheduled+' → 核验快照 '+f.snapshots+' → 有决策 '+f.decisions+' → 订单引用 '+f.orders+' → 账本核验成交 '+f.filled,'strong');
+        line('每轮至多计一次。未核验不代表未成交。');
+        for(const row of data.causes){
+          const p=line(row.label+' · '+row.count+' 轮（'+(100*row.count/data.total).toFixed(1)+'%）');
+          const detail=[...panel.querySelectorAll('[data-round]')].find(d=>row.examples.includes(d.dataset.round));
+          if(detail){
+            const a=document.createElement('button');a.type='button';a.textContent='查看示例';
+            a.onclick=()=>{const outer=detail.parentElement.closest('details');if(outer)outer.open=true;detail.open=true;detail.querySelector('summary').focus();};
+            p.append(' ',a);
+          }
+        }
+        line('阶段凭据 · 通过 / 受阻或失败 / 跳过 / 未知','strong');
+        line(data.stages.map(r=>timelineStages[r.stage]+' '+[r.passed,r.blocked,r.skipped,r.unknown].join('/')).join(' · '));
+        line('模型调用画像 · 费用未知','strong');
+        for(const m of data.models){
+          line(m.role+' · 成功 '+m.success+' · 失败 '+m.failed+' · 跳过 '+m.skipped+' · 未记录 '+m.unknown+
+            ' · 延迟 P95 '+(m.p95Ms===null?'未知':m.p95Ms+' ms')+'（'+m.latencySamples+' 个样本）');
+          line('已核验返回身份 '+(m.identities.map(x=>x.model+' × '+x.count).join('、')||'无')+' · 成功但身份未知 '+m.unverifiedIdentity);
+        }
+        line('拒单后续行情 · '+data.rejectedBuys+' 次明确买入意图，最多列出最近 12 次','strong');
+        for(const row of data.opportunities){
+          const p=line(row.at+' · '+row.instrument+' · '+row.role);
+          if(/^\/api\/ai-runners\/[\w-]+\/history\/[\w-]+\/replay$/.test(row.url)){
+            const a=document.createElement('a');a.href=row.url;a.target='_blank';a.rel='noopener noreferrer';a.textContent='查看固定证据';p.append(' ',a);
+          }
+          line(row.horizons.map(h=>h.minutes+' 分钟 '+(Number.isFinite(h.netReturnPct)?h.netReturnPct.toFixed(2)+'%':h.dataStatus==='pending'?'待成熟':'缺报价')).join(' · ')||row.reason);
+        }
+        if(data.rejectedBuys)line('仅为同来源采样、按原费率和滑点计算的假设回报，不证明可以成交。');
+        line('策略挑战 · 规则与 AI 自主共同决策 '+c.paired+' 轮','strong');
+        for(const arm of c.arms)line(arm.role+' · 完整平仓 '+arm.closed+' · 未配对 '+arm.unmatched+' · 成本可核对 '+arm.known+' · 平仓净价差 '+(arm.netUsd===null?'未知':arm.netUsd.toFixed(2)+' USD'));
+        line(c.winner?'本窗口按平仓净价差领先：'+c.winner+'。仅为历史观察，不自动更换策略。':'暂无排名。仅统计美股同组完整配对的净价差；要求双方各至少 20 次完整平仓、模型身份和费用齐全。AI 评审不参赛。');
+      }catch(error){
+        loaded=false;
+        if(seq===version && visible() && error.name!=='AbortError')output.textContent=error.message+'，可收起后重试。';
+      }
+    });
+  }
+
+
   async function refresh(market) {
     controller?.abort(); const seq = ++version;
     if (window.mm_isGuest) { document.getElementById('mm-automatic-comparison')?.remove(); return; }
@@ -68,6 +132,7 @@
         ${group?.excluded?.length ? `<details><summary>未纳入的自选及原因</summary>${group.excluded.map(row => `<p>${escape(row)}</p>`).join('')}</details>` : ''}
         <details class="mm-auto-notes"><summary>查看对照规则与额度说明</summary><p>持有基准只计算。现有自主跑单不受本开关影响。随机只在建组时发生：从 OpenRouter 当前免费文本模型目录选一个具体模型并冻结，三账户共用；目录不可用时不建组。恢复后最早下个整点；来源过期或能力不足整轮等待，不调用模型。低于20笔平仓不提供可靠胜率或排名。失败请求不退还额度。</p></details>
         <div data-auto-status role="status" aria-live="polite"></div><section class="mm-auto-history" aria-label="轮次记录"><h4>最近轮次</h4><ol>${renderRounds(history.slice(0,5)) || '<li>暂无轮次记录</li>'}</ol>${history.length > 5 ? `<details data-history-details><summary>查看其余 ${history.length - 5} 条已保存记录</summary><ol>${renderRounds(history.slice(5))}</ol></details>` : ''}</section>`;
+      installInsights(panel, group, seq);
       const status = panel.querySelector('[data-auto-status]');
       const appendEvidenceLink = (result, url, label) => {
         if (typeof url !== 'string' || !/^\/api\/(?:ai-runners\/comparisons\/|paper\/execution-evidence\?)/.test(url)) return;

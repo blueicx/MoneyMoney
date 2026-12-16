@@ -240,7 +240,8 @@ import { contractCapacity, compareContractSnapshots } from '../features/contract
 import { compareAiRunnerReports } from '../features/ai-runner-comparison';
 import { formatTelegramComparisonSummary } from '../features/telegram-comparison-summary';
 import { formatTelegramRunnerWhy } from '../features/telegram-runner-why';
-import { createAiRunnerComparison, getAiRunnerComparison, validateAiRunnerComparison, validateScheduledAiRunnerComparison, buildAiRunnerComparisonSample, saveAiRunnerComparisonSample, listAiRunnerComparisonSamples, replayAiRunnerComparisonSample, type AiRunnerComparisonSample } from '../features/ai-runner-comparison-group';
+import { comparisonInsights } from '../features/comparison-insights';
+import { createAiRunnerComparison, verifyAiRunnerComparisonSample, getAiRunnerComparison, validateAiRunnerComparison, validateScheduledAiRunnerComparison, buildAiRunnerComparisonSample, saveAiRunnerComparisonSample, listAiRunnerComparisonSamples, replayAiRunnerComparisonSample, type AiRunnerComparisonSample } from '../features/ai-runner-comparison-group';
 import { summarizeComparisonEvidence } from '../features/automatic-comparison-diagnostics';
 import { ComparisonStageJournal, nextComparisonCheck } from '../features/comparison-stage-journal';
 import { portfolioAttribution, aiRunnerPortfolioAttribution, aiRunnerSelectionAttribution } from '../features/portfolio-attribution';
@@ -9903,6 +9904,48 @@ function comparisonRoundEvidence(round: AutomaticComparisonRound) {
   } catch { /* Old or currently unverified evidence remains unknown. */ }
   return { ...stageData, replayUrl, fills };
 }
+
+app.get('/api/ai-runners/comparisons/automatic/insights', (req,res)=>{
+  res.setHeader('Cache-Control','private, no-store');
+  if (!adminOnly(req,res)) return;
+  const {market,groupId,generation}=req.query;
+  if (typeof market!=='string'||!COMPARISON_MARKETS.includes(market as ComparisonMarket)||
+    typeof groupId!=='string'||!/^[-\w:]{1,160}$/.test(groupId)||typeof generation!=='string'||
+    !/^[1-9]\d{0,9}$/.test(generation)||Object.keys(req.query).length!==3)
+    return res.status(400).json({success:false,reason:'需要明确市场、对照组和代次'});
+  try {
+    const state=comparisonScheduler.list();
+    const group=state.groups.find(g=>g.market===market && g.groupId===groupId && g.generation===Number(generation));
+    if (!group) return res.status(404).json({success:false,reason:'未找到当前对照版本，请刷新'});
+    const frozen=getAiRunnerComparison(groupId);
+    if (!frozen || !validateScheduledAiRunnerComparison(group,frozen,getAiRunners().filter(r=>frozen.runnerIds.includes(r.id))).valid)
+      return res.status(409).json({success:false,reason:'无法核验冻结账户或模型配置，保留历史记录'});
+    const samples=listAiRunnerComparisonSamples(groupId);
+    const ledger=unifiedPaperLedgerStore.get();
+    const data=comparisonInsights({
+      group,runnerIds:frozen.runnerIds,rounds:state.history,asOf:new Date().toISOString(),
+      events:round=>comparisonStages.read(round).events,
+      sample:round=>{
+        try {
+          const matches=samples.filter(s=>s?.id===round.id);
+          return matches.length===1?verifyAiRunnerComparisonSample(groupId,matches[0]):null;
+        }catch{return null;}
+      },
+      observations:id=>runnerExecutionEvidence.observations(id),
+      verifiedOrder:d=>{
+        if(!d.orderId || !d.snapshotHash)return null;
+        const signal=runnerExecutionEvidence.signal(d.id), accountId='ai-runner:'+d.runnerId;
+        if(!signal || signal.runnerId!==d.runnerId || signal.accountId!==accountId)return null;
+        const verified=runnerExecutionEvidence.executionForOrder(ledger,{market:d.market,accountId,
+          instrument:signal.instrument,orderId:d.orderId,signalId:d.id,snapshotId:'rs_'+d.snapshotHash});
+        if(!verified || verified.decision.action!==d.action || verified.decision.instrument!==d.instrument)return null;
+        return ledger.runnerAccounts?.[accountId]?.orders.find(o=>o.id===d.orderId)??null;
+      }
+    });
+    return res.json({success:true,data});
+  } catch {return res.status(503).json({success:false,reason:'对照证据暂不可核验'});}
+});
+
 
 app.get('/api/ai-runners/comparisons/automatic/timeline', (req, res) => {
   res.setHeader('Cache-Control', 'private, no-store');
