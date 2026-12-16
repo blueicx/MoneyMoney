@@ -60,6 +60,15 @@ async function run() {
     await cdp.send('Performance.enable');
     let empty = false;
     let heldResponse;
+    let optionOutage = false, optionReads = 0;
+    const expiry = { label: '远期', expiryMs: Date.UTC(2029, 0, 1), daysToExpiry: 365,
+      rows: Array.from({length: 90}, (_, i) => ({ instrumentName: 'fixture-' + i,
+        optionType: i % 2 ? 'call' : 'put', strike: 80 + Math.floor(i / 2), bidPrice: 1, askPrice: 2 })) };
+    await page.route('**/api/options/BTC', route => {
+      optionReads++;
+      return route.fulfill(optionOutage ? {status:503,json:{success:false,error:'isolated interruption'}} :
+        {json:{success:true, data:{market:'crypto',spot:100,asset:'BTC',expiries:[expiry],source:'isolated',fetchedAt:new Date().toISOString()}}});
+    });
     await page.route('**/api/stock/kline?*', async route => {
       const query = new URL(route.request().url()).searchParams;
       const body = { success: true, market: 'stocks', instrument: query.get('symbol'), timeframe: query.get('period'),
@@ -90,6 +99,7 @@ async function run() {
         const tally = el => { const elements = el ? [el, ...el.querySelectorAll('*')] : []; return { elements: elements.length,
           listeners: elements.reduce((total, node) => total + Object.values(getEventListeners(node)).reduce((n, list) => n + list.length, 0), 0) }; };
         return { scope: document.body.dataset.marketScope, stock: tally(section), evidence: tally(root),
+          optionChain: tally(document.querySelector('#option-chain')),
           parts: Object.fromEntries(parts.map(id => [id, tally(document.getElementById(id))])), transitions: window.mmResourceTransitions.splice(0) }; })()` });
       const row = { stage, ...result.value, ...await cdp.send('Memory.getDOMCounters'), pendingRequests: pending.size };
       report.transitions.push(...row.transitions);
@@ -108,13 +118,21 @@ async function run() {
       await page.waitForFunction(state => document.querySelector('#stock-chart-card')?.dataset.klineState === state, state);
     }
     async function leaveStock(index) {
-      for (const market of ['options', 'crypto', 'prediction']) await switchTo(market);
+      await switchTo('options');
+      await page.evaluate(() => window.openWorkspace('option-chain'));
+      await page.waitForFunction(failed => failed
+        ? document.getElementById('options-error')?.textContent.includes('isolated interruption') && document.getElementById('options-error').style.display !== 'none'
+        : document.querySelectorAll('#option-chain tbody tr').length > 10, optionOutage);
+      await sample(optionOutage ? 'options-unavailable' : 'options-ready');
+      for (const market of ['crypto', 'prediction']) await switchTo(market);
+      assert.equal(await page.locator('#option-chain *').count(), 0, 'hidden option chain was retained');
       await page.setViewportSize(index % 2 ? { width: 390, height: 844 } : { width: 844, height: 390 });
     }
     const started = performance.now();
     for (let cycle = 0; ; cycle++) {
       const hidden = [];
       for (const state of ['ready', 'empty', 'ready']) {
+        optionOutage = state === 'empty';
         await switchTo('stocks');
         await refresh(state);
         await sample('visible-' + state);
@@ -135,6 +153,9 @@ async function run() {
       assert.deepEqual(late.parts, beforeLate.parts, 'late stock response must not rebuild hidden derived content');
       assert.deepEqual(hidden[2].parts, hidden[1].parts, 'hidden stock derived content must have identical footprint after empty and recovered data');
       assert.deepEqual(hidden[0].parts, hidden[2].parts, 'repeated stock mount must not retain extra hidden overlays');
+      assert.ok(optionReads >= 3);
+      assert.deepEqual(hidden[1].optionChain, hidden[2].optionChain);
+      assert.deepEqual(report.pageErrors, []);
       const { metrics } = await cdp.send('Performance.getMetrics');
       report.measurements.push({ measuredMs: performance.now() - started, nodes: late.nodes, listeners: late.jsEventListeners,
         heapBytes: metrics.find(metric => metric.name === 'JSHeapUsedSize')?.value ?? 0, pendingRequests: late.pendingRequests });

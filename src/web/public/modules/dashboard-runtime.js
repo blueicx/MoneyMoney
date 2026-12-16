@@ -2828,9 +2828,13 @@ async function loadBinanceKlines(options = {}) {
     }
   try {
     const startedAt=performance.now(),res = await fetch('/api/binance/klines?symbol=' + symbol + '&interval=' + interval + '&limit=80', { signal: controller.signal }),headersAt=performance.now();
-    const data = await res.json(),requestTiming={prefetched:false,waitMs:headersAt-startedAt,decodeMs:performance.now()-headersAt,requestId:res.headers.get('x-request-id')};
+    const data = await res.json().catch(error => {
+      if (current() && !live) window.MoneyReadRecovery?.observe('crypto',symbol+'|'+interval,false,()=>current() && loadBinanceKlines(),res.status,res.headers?.get('retry-after'));
+      throw Object.assign(error,{observed:true});
+    }),requestTiming={prefetched:false,waitMs:headersAt-startedAt,decodeMs:performance.now()-headersAt,requestId:res.headers.get('x-request-id')};
     if (!current()) return;
     if (live && bnKlineData !== initialRows) return; // A newer push supersedes an in-flight REST snapshot.
+    if (!live) window.MoneyReadRecovery?.observe('crypto', symbol + '|' + interval, res.ok && data.success, () => current() && loadBinanceKlines(), res.status, res.headers?.get('retry-after'), !data.data?.length);
     if (!data.success || !data.data?.length) {
       window.MoneyLiveKline?.note('crypto', (data.reason || '来源不可用') + (live ? ' · 保留最后快照（缓存）' : ' · 暂无K线'));
       if (!live) { bnKlineData = []; window.MoneyTradingChart?.clear(canvas);window.MoneyTradingChart?.showSourceState?.(canvas,{identity:symbol+'|'+interval,source:data.source,fetchedAt:data.updatedAt||null,sourceTime:data.sourceTime||null,retrievedAt:Date.now(),dataStatus:data.success?'empty':'failed',reason:data.reason||data.error||'',retry:signal=>loadBinanceKlines({signal})}); const ctx = canvas.getContext('2d'); ctx.clearRect(0,0,canvas.width,canvas.height); }
@@ -2848,7 +2852,13 @@ async function loadBinanceKlines(options = {}) {
       if (macdCanvas) drawMACD(macdCanvas, bnKlineData);
     }
     if (!live) loadAlertsForChart().then(() => { if (current()) drawCandles(canvas, bnKlineData); });
-  } catch(e) { if (current()) window.MoneyLiveKline?.note('crypto', '来源请求失败 · 保留最后可用快照'); }
+  } catch(e) {
+    if (current()) {
+      window.MoneyLiveKline?.note('crypto', '来源请求失败 · 保留最后可用快照');
+      if (!live && !e.observed && (e instanceof TypeError || e instanceof SyntaxError))
+        window.MoneyReadRecovery?.observe('crypto', symbol + '|' + interval, false, () => current() && loadBinanceKlines());
+    }
+  }
   finally { options.signal?.removeEventListener('abort', cancel); if (!live && current()) window.MoneyLiveKline?.sync(); }
 }
 async function loadEarlierCryptoKline(signal) {
@@ -5792,7 +5802,25 @@ function renderMarketSourceExplanation(host,info){
 }
 let optionsSnapshot = null;
 let optionsSourceController = null;
-window.addEventListener('mm-workspace-context',()=>{optionsSourceController?.abort();optionsSourceController=null;optionsRequestId++;});
+function cancelOptionView(release) {
+  optionsSourceController?.abort();
+  optionsSourceController = null;
+  optionsRequestId++;
+  optionHistoryRequestId++;
+  optionsLoading = false;
+  if (!release) return;
+  optionsSnapshot = null;
+  for (const id of ['option-chain','option-iv-history','option-iv-term-structure','options-summary',
+    'option-payoff-builder','option-strategies','options-updated','options-source-explanation']) {
+    document.getElementById(id)?.replaceChildren();
+  }
+}
+window.addEventListener('mm-workspace-context', ({detail}) => {
+  cancelOptionView(detail?.market !== 'options' || !['option-chain','volatility','greeks','radar'].includes(detail.workspace));
+});
+window.addEventListener('mm-tab-context', ({detail}) => {
+  if (detail?.tab !== 'options') cancelOptionView(true);
+});
 let optionsLoading = false;
 let optionsRequestId = 0;
 let optionHistoryRequestId = 0;
@@ -5820,6 +5848,7 @@ function setEquitySymbol(symbol) {
   loadOptions();
 }
 async function loadOptions(isSubmit = false) {
+  if (window.mm_active_tab && window.mm_active_tab !== 'options') return;
   const market = document.getElementById('option-market')?.value || 'crypto';
   const asset = document.getElementById('option-asset')?.value || 'BTC';
   const symbol = (document.getElementById('option-symbol')?.value || 'SPY').trim().toUpperCase();
@@ -5835,15 +5864,34 @@ async function loadOptions(isSubmit = false) {
   document.getElementById('options-loading-text').textContent = market === 'us'
     ? `正在读取 CBOE ${symbol} 延迟期权链...`
     : '正在读取 Deribit 公开期权链...';
+  const readKey = [market,asset,symbol].join('|');
+  const retry = () => {
+    if (!sourceController.signal.aborted && requestId === optionsRequestId &&
+      document.getElementById('options-tab')?.classList.contains('active')) return loadOptions();
+  };
   const requestId = ++optionsRequestId;
+  optionHistoryRequestId++;
   optionsSourceController?.abort();const sourceController=new AbortController();optionsSourceController=sourceController;
   optionsLoading = true;
   loading.style.display = 'block';
   errorEl.style.display = 'none';
   chainEl.innerHTML = '';
+  optionsSnapshot = null;
+  for (const id of ['options-summary','option-strategies','option-payoff-builder','options-updated']) document.getElementById(id)?.replaceChildren();
+  let observed = false;
   try {
     const res = await fetch(market === 'us' ? '/api/equity-options/' + encodeURIComponent(symbol) : '/api/options/' + asset,{signal:sourceController.signal});
-    const payload = await res.json();
+    const payload = await res.json().catch(error => {
+      if (requestId === optionsRequestId && !sourceController.signal.aborted) {
+        observed = true;
+        window.MoneyReadRecovery?.observe('options',readKey,false,retry,res.status,res.headers?.get('retry-after'));
+      }
+      throw error;
+    });
+    if (requestId !== optionsRequestId || sourceController.signal.aborted) return;
+    observed = true;
+    window.MoneyReadRecovery?.observe('options',readKey,res.ok && payload.success,retry,res.status,res.headers?.get('retry-after'), !payload.data?.expiries?.length);
+    if (!res.ok && payload.success) throw new Error('期权来源 HTTP 异常');
     let sourceHost=document.getElementById('options-source-explanation');if(!sourceHost){sourceHost=document.createElement('div');sourceHost.id='options-source-explanation';chainEl.before(sourceHost);}
     if (requestId !== optionsRequestId || sourceController.signal.aborted) return;
     if (!payload.success || !payload.data?.expiries?.length){renderMarketSourceExplanation(sourceHost,{identity:'options:'+market+':'+symbol+':'+asset,source:payload.source,sourceTime:payload.sourceTime||null,fetchedAt:payload.updatedAt||null,retrievedAt:Date.now(),dataStatus:payload.success?'empty':'failed',reason:payload.reason||payload.error||'暂无可用期权',retry:()=>loadOptions()});throw new Error(payload.error || '暂无可用期权');}
@@ -5859,6 +5907,8 @@ async function loadOptions(isSubmit = false) {
     loadOptionIvSnapshotHistory(optionsSnapshot);
   } catch(error) {
     if (requestId !== optionsRequestId || sourceController.signal.aborted) return;
+    if (!observed) window.MoneyReadRecovery?.observe('options',readKey,false,retry);
+    if (historyHost) historyHost.replaceChildren();
     errorEl.textContent = '期权数据加载失败：' + error.message;
     errorEl.style.display = 'block';
   } finally {
@@ -6043,7 +6093,7 @@ async function loadOptionIvSnapshotHistory(snapshot) {
   if (!instrument) { host.innerHTML = '<section class="option-iv-history"><strong>真实快照对照</strong><p>无法确认当前期权标的身份。</p></section>'; return; }
   try {
     const query = new URLSearchParams({ market: 'options', instrument, metadata: '1' });
-    const response = await fetch(`/api/options/history?${query}`, { cache: 'no-store' });
+    const response = await fetch(`/api/options/history?${query}`, { cache: 'no-store', signal: typeof optionsSourceController !== 'undefined' ? optionsSourceController?.signal : undefined });
     const payload = await response.json();
     if (requestId !== optionHistoryRequestId || snapshot !== optionsSnapshot) return;
     if (!response.ok || !payload.success) throw new Error(payload.reason || '历史快照覆盖不可用');
@@ -7593,9 +7643,9 @@ async function performStockKlineLoad(symbol, name, apiSymbol, options = {}) {
   const requestRevision = ++stockKlineRequestRevision;
   if (stockKlineController) stockKlineController.abort();
   const controller = new AbortController();
-  if (options.signal) { if (options.signal.aborted) return; options.signal.addEventListener('abort', () => controller.abort(), { once: true }); }
+  const cancelRead = () => controller.abort();
+  if (options.signal?.aborted) return;
   stockKlineController = controller;
-  if(options.signal){if(options.signal.aborted)controller.abort();else options.signal.addEventListener('abort',()=>controller.abort(),{once:true});}
   bindStockKlineSelection();
   if (!window.stockMoneyKLine) {
       const canvas = document.getElementById('stock-kline');
@@ -7634,6 +7684,12 @@ async function performStockKlineLoad(symbol, name, apiSymbol, options = {}) {
   const title = document.getElementById('stock-chart-title');
   if (title) title.textContent = currentStockName + ' · ' + currentStockSymbol;
   if (!canvas) return;
+  const retryRead = () => {
+    if (!controller.signal.aborted && requestRevision === stockKlineRequestRevision && !window.mmStockKlineSuspended)
+      return loadStockKline();
+  };
+  let readSettled = false;
+  options.signal?.addEventListener('abort', cancelRead, { once: true });
   try {
     if (!live) canvas.style.visibility = 'hidden';
     const chartCard = document.getElementById('stock-chart-card');
@@ -7655,10 +7711,17 @@ async function performStockKlineLoad(symbol, name, apiSymbol, options = {}) {
     const outcome = prefetched
       ? await prefetched.promise
       : await fetch(url, { signal: controller.signal }).then(async response => {
-        const headersAt=performance.now(),body=await response.json();
-        return {ok:response.ok,status:response.status,body,requestTiming:{prefetched:false,waitMs:headersAt-requestStartedAt,decodeMs:performance.now()-headersAt,requestId:response.headers.get('x-request-id')}};
+        const headersAt=performance.now();
+        let body;
+        try { body=await response.json(); }
+        catch (error) { return {ok:false,status:response.status,retryAfter:response.headers.get('retry-after'),body:null,error}; }
+        return {ok:response.ok,status:response.status,retryAfter:response.headers.get('retry-after'),body,requestTiming:{prefetched:false,waitMs:headersAt-requestStartedAt,decodeMs:performance.now()-headersAt,requestId:response.headers.get('x-request-id')}};
       });
     const requestTiming=outcome.requestTiming||{prefetched:Boolean(prefetched),waitMs:performance.now()-requestStartedAt,decodeMs:null,requestId:null};
+    if (requestRevision !== stockKlineRequestRevision || controller.signal.aborted) return;
+    readSettled = true;
+    if (!live && !stockChartAsOf && !stockChartIntradayDate)
+      window.MoneyReadRecovery?.observe('stocks', stockKlineRequestKey(), outcome.ok && outcome.body?.success, retryRead, outcome.status, outcome.retryAfter, !outcome.body?.data?.length);
     if (outcome.error) throw outcome.error;
     if (!outcome.ok && outcome.body?.success) throw new Error('股票K线来源返回异常 HTTP 状态');
     const d = outcome.body;
@@ -7723,6 +7786,8 @@ async function performStockKlineLoad(symbol, name, apiSymbol, options = {}) {
     if (live) window.MoneyLiveKline?.note('stocks', '每 30 秒读取来源快照 · ' + freshness + ' · 不代表交易所实时');
   } catch(e) {
     if (requestRevision !== stockKlineRequestRevision || controller.signal.aborted) return;
+    if (!readSettled && !live && !stockChartAsOf && !stockChartIntradayDate)
+      window.MoneyReadRecovery?.observe('stocks', stockKlineRequestKey(), false, retryRead);
     if (live) { window.MoneyLiveKline?.note('stocks', '来源不可用 · 保留最后快照（缓存）'); return; }
     currentStockKlineReason = String(e?.message || '').includes('标的或周期不匹配') ? e.message : '股票K线来源不可用，请稍后重试';
     if (stockChartOverlayConfig.supportResistance) updateStockSupportResistanceStatus('K线来源不可用，暂不能计算支撑/阻力');
@@ -7730,6 +7795,7 @@ async function performStockKlineLoad(symbol, name, apiSymbol, options = {}) {
     setStockKlineViewState('failed', currentStockKlineReason);
     window.MoneyTradingChart?.showSourceState?.(canvas,{identity:currentStockSymbol+'|'+currentStockKlinePeriod,dataStatus:'failed',reason:currentStockKlineReason,retrievedAt:Date.now(),retry:signal=>loadStockKline(undefined,undefined,undefined,{signal})});
   } finally {
+    options.signal?.removeEventListener('abort', cancelRead);
     if (requestRevision === stockKlineRequestRevision) document.getElementById('stock-chart-card')?.removeAttribute('aria-busy');
     if (!live) window.MoneyLiveKline?.sync();
   }
@@ -13100,24 +13166,37 @@ async function loadPredictionRadar(force = false) {
   const token = marketScopeRequestToken();
 
   if (!['overview', 'prediction'].includes(activeMarketScope)) return;
-  if (predictionRadarState.loading || (!force && predictionRadarState.data)) return;
+  if (!force && predictionRadarState.data) {
+    predictionRadarState.loading = false;
+    document.getElementById('radar-loading').style.display = 'none';
+    renderPredictionRadar();
+    return;
+  }
   predictionRadarState.loading = true;
   document.getElementById('radar-loading').style.display = 'block';
   document.getElementById('radar-markets').innerHTML = '';
   try {
     const res = await fetch('/api/prediction-radar?limit=500', { signal });
-    const body = await res.json();
+    const body = await res.json().catch(error => {
+      if (isCurrentMarketScopeToken(token) && !signal.aborted)
+        window.MoneyReadRecovery?.observe('prediction','radar',false,()=>loadPredictionRadar(true),res.status,res.headers?.get('retry-after'));
+      throw Object.assign(error,{observed:true});
+    });
     if (!isCurrentMarketScopeToken(token) || signal.aborted) return;
-    if (!body.success) throw new Error(body.error || '预测雷达加载失败');
+    window.MoneyReadRecovery?.observe('prediction','radar',res.ok && body.success,()=>loadPredictionRadar(true),res.status,res.headers?.get('retry-after'));
+    if (!res.ok || !body.success) throw Object.assign(new Error(body.error || '预测雷达加载失败'),{observed:true});
     predictionRadarState.data = body.data;
     renderPredictionRadar();
   } catch (error) {
-    if (error.name === 'AbortError') return;
+    if (error.name === 'AbortError' || signal.aborted || !isCurrentMarketScopeToken(token)) return;
+    if (!error.observed) window.MoneyReadRecovery?.observe('prediction','radar',false,()=>loadPredictionRadar(true));
     document.getElementById('radar-markets').innerHTML =
       `<div class="empty-tip" style="grid-column:1/-1;"><div class="empty-tip-icon">⚠️</div>${radarEscape(error.message)}</div>`;
   } finally {
-    predictionRadarState.loading = false;
-    document.getElementById('radar-loading').style.display = 'none';
+    if (currentRadarController?.signal === signal) {
+      predictionRadarState.loading = false;
+      document.getElementById('radar-loading').style.display = 'none';
+    }
   }
 }
 function radarSearchDebounce() {

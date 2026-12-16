@@ -113,15 +113,28 @@
  let diagnosticsPanel=null,diagnosticsController=null;
  function installDiagnostics(){
   const host=document.getElementById('mm-research-lab');if(!host||diagnosticsPanel?.isConnected||!root.mm_isLoggedIn||root.mm_isGuest)return;
-  const panel=diagnosticsPanel=document.createElement('details');panel.className='mm-data-assets';panel.dataset.runtimeDiagnostics='';panel.append(text('summary','运行与连接诊断（只读）'));const out=text('pre','点击才读取当前进程记录并探测健康接口；不修改网络。');out.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere';let report=null;
+  const panel=diagnosticsPanel=document.createElement('details');panel.className='mm-data-assets';panel.dataset.runtimeDiagnostics='';panel.append(text('summary','系统健康中心 · 运行与连接诊断（只读）'));const out=text('pre','点击才读取当前进程记录并探测健康接口；不修改网络。');out.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere';let report=null;
+  const overview=document.createElement('div');overview.dataset.healthSummary='';overview.setAttribute('role','status');
+  function renderHealth({server,probe,reads}){
+   const cert=server.originCertificate, http=server.summary?.http;
+   const name={stocks:'股票',crypto:'虚拟币',options:'期权',prediction:'预测市场'};
+   const status={paused:'等待联网或返回页面',cancelled:'已切换页面',waiting:'等待重试',retrying:'重试中',exhausted:'重试已用尽，请手动刷新',blocked:'请求被拒，请检查权限或输入',success:'请求成功',empty:'成功但无数据'};
+   const tls={expired:'已过期，请检查证书链和续签',expiring:'即将到期，请检查续签',valid:'有效'};
+   overview.replaceChildren(text('strong','应用探测 · '+(probe.status??'未收到响应')+' · 构建 '+(server.build?.commit||'未知').slice(0,8)),
+    text('p','源站本机 TLS · '+(tls[cert?.status]||'未知')+(cert?.expiresAt?' · 到期 '+new Date(cert.expiresAt).toLocaleString():'')+' · 公网证书需单独核实'),
+    text('p',http?.requests?'进程近期 '+http.requests+' 次请求 · 5xx '+http.errors+' 次 · P95 '+Math.round(http.p95LatencyMs)+' ms':'暂无进程请求统计'),
+    text('strong','本页行情读取 · 仅统计已观察的请求'));
+   if(!reads.length)overview.append(text('p','暂无读取记录'));
+   for(const row of reads)overview.append(text('p',name[row.market]+' · '+(status[row.state]||'未知')+' · 重试 '+row.attempts+'/3 · 累计失败 '+row.failures+' 次 · 恢复 '+row.recoveries+' 次'));
+  }
   const download=button('导出本次诊断 JSON',()=>{if(!report)return;const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'})),a=document.createElement('a');a.href=url;a.download='moneymoney-runtime-diagnostics.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});download.disabled=true;
-  const read=button('读取并探测一次',async()=>{if(diagnosticsController||root.mm_isGuest||!root.mm_isLoggedIn)return;const controller=diagnosticsController=new AbortController();let timedOut=false;const timer=setTimeout(()=>{timedOut=true;controller.abort();},15000);read.disabled=true;download.disabled=true;report=null;const scope=document.getElementById('market-workspace-shell')?.dataset.marketScope;
+  const read=button('读取并探测一次',async()=>{if(diagnosticsController||root.mm_isGuest||!root.mm_isLoggedIn)return;const controller=diagnosticsController=new AbortController();let timedOut=false;const timer=setTimeout(()=>{timedOut=true;controller.abort();},15000);read.disabled=true;download.disabled=true;report=null;overview.replaceChildren();out.textContent='正在读取…';const scope=document.getElementById('market-workspace-shell')?.dataset.marketScope;
    try{const response=await fetch('/api/operations/diagnostics',{cache:'no-store',signal:controller.signal}),body=await response.json();if(!response.ok||!body.success)throw Error(body.reason||'诊断读取失败');const started=performance.now();let probe;
     try{const health=await fetch('/api/health/live',{cache:'no-store',signal:controller.signal});await health.arrayBuffer();const entries=performance.getEntriesByType('resource').filter(e=>e.name===new URL('/api/health/live',location.origin).href&&e.startTime>=started),id=health.headers.get('x-request-id');probe={status:health.status,requestId:/^[a-f0-9-]{36}$/i.test(id||'')?id:null,elapsedMs:performance.now()-started,...connectionTimings(entries.at(-1))};}catch(error){if(controller.signal.aborted)throw error;probe={status:null,elapsedMs:performance.now()-started,dnsMs:null,tcpMs:null,tlsMs:null,reason:'浏览器请求失败；fetch未提供失败阶段，不能断言TLS或服务器故障'};}
     if(controller.signal.aborted||!panel.isConnected||document.getElementById('market-workspace-shell')?.dataset.marketScope!==scope)return;
-    report={schemaVersion:1,checkedAt:new Date().toISOString(),server:body.data,probe};out.textContent=JSON.stringify(report,null,2);download.disabled=false;
+    report={schemaVersion:1,checkedAt:new Date().toISOString(),server:body.data,probe,reads:root.MoneyReadRecovery?.snapshot()||[]};renderHealth(report);out.textContent=JSON.stringify(report,null,2);download.disabled=false;
    }catch(error){if(!controller.signal.aborted||timedOut)out.textContent=timedOut?'诊断读取或探测超时；失败阶段未知':error.message;}finally{clearTimeout(timer);if(diagnosticsController===controller){diagnosticsController=null;read.disabled=false;}}
-  });panel.append(read,download,out);host.append(panel);
+  });const raw=document.createElement('details');raw.append(text('summary','原始诊断记录'),out);panel.append(read,download,overview,raw);host.append(panel);
  }
  root.addEventListener('mm-workspace-context',()=>{diagnosticsController?.abort();diagnosticsController=null;if(diagnosticsPanel){diagnosticsPanel.remove();diagnosticsPanel=null;}installDiagnostics();});
  document.addEventListener('visibilitychange',()=>{if(document.hidden)diagnosticsController?.abort();});

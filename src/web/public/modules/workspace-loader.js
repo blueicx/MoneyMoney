@@ -44,7 +44,11 @@
       if (existing) return existing.promise;
       const controller = new AbortController();
       const promise = fetch(key, { credentials: 'include', cache: 'no-store', signal: controller.signal })
-        .then(async response => ({ ok: response.ok, status: response.status, body: await response.json() }))
+        .then(async response => {
+          const meta = { status: response.status, retryAfter: response.headers?.get?.('retry-after') };
+          try { return { ...meta, ok: response.ok, body: await response.json() }; }
+          catch (error) { return { ...meta, ok:false, body:null, error }; }
+        })
         .catch(error => ({ ok: false, status: 0, body: null, error }));
       pendingStockKlines.set(key, { controller, promise });
       return promise;
