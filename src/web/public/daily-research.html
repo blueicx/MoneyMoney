@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">
-<title>每日研究 · MoneyMoney</title><link rel="stylesheet" href="/private-research.css"><script src="/daily-research.js" defer></script></head>
+<title>每日研究 · MoneyMoney</title><link rel="stylesheet" href="/private-research.css"><script src="/desk-brief.js" defer></script><script src="/daily-research.js" defer></script></head>
 <body><main class="stack">
 <header class="row masthead"><div><small>MoneyMoney</small><h1>每日研究</h1></div><div class="row">
 <a href="/">返回工作台</a>
@@ -13,6 +13,17 @@
   <div class="row"><label for="desk-quick-filter">显示</label><select id="desk-quick-filter"><option value="all">全部</option><option value="moves">自选异动</option><option value="events">临近事件</option><option value="reviews">待复查论点</option></select></div>
   <div id="desk-quick-results" class="stack" aria-live="polite"></div>
  </div>
+ <details class="card stack" id="desk-brief">
+  <summary>每日投资简报与联动看盘</summary>
+  <form id="brief-form" class="row">
+   <label>风险雷达 · 模拟账本编号（选填）<input id="brief-account" autocomplete="off" maxlength="64" pattern="[a-zA-Z0-9_\-]{1,64}"></label>
+   <button class="primary" type="submit">生成只读简报</button>
+   <small>使用保存的自选日线、论点和诊断</small>
+  </form>
+  <p id="brief-notice" aria-live="polite"></p>
+  <div id="brief-tools" class="row"></div>
+  <div id="brief-cards"></div>
+ </details>
  <div id="desk-full" class="grid">
   <aside class="stack" aria-label="当日概览">
    <div id="desk-summary" class="stack"></div>

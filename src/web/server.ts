@@ -768,10 +768,18 @@ const savedReviewAdapters=createSavedReviewAdapters(reviewQueue,{
 });
 app.use('/api/research/review-queue',createReviewQueueRouter(reviewQueue,market=>savedReviewAdapters.candidates(market as MarketId),reviewLifecycle));
 app.use('/api/research/desk',createResearchThesisRouter({thesis:researchTheses,adminOnly,csrfValid:verifyCsrfRequest,
-  quick:market=>quickResearchMoves(market,Date.now(),()=>{
+  quick:(market,cutoff=Date.now(),extended=false)=>quickResearchMoves(market,cutoff,()=>{
     if(!stateStore.health.ok)throw Error('自选来源不可用');
     return unifiedAlertStore.listWatchlist();
-  },dataLakeCatalog),
+  },dataLakeCatalog,extended),
+  drift:market=>strategyResearchDriftStore.reviews(market),
+  ledger:id=>stateStore.transaction(()=>{
+    const {account,profile,evidenceStatuses,history}=readSimulationPeriodContext(id);
+    const holds=simulationReservations.get(id);
+    if(holds.accountHash!==account.accountHash||holds.journalRevision!==account.revision)throw Error('模拟版本不一致');
+    return {...account,currency:profile.account.currency,maxPositionAmount:profile.account.maxPositionAmount,
+      availableCash:holds.availableCash,verified:history.entries.every(e=>e.kind==='reversal'||evidenceStatuses[e.contentHash]==='verified')};
+  }),
   calendarReview:async accountId=>buildCalendarReview(await readSavedUpcomingEventCalendar(),Date.now(),{
     watchlist:()=>{
       if(!stateStore.health.ok)throw Error('自选来源不可用');

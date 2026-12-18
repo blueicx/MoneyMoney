@@ -18,3 +18,12 @@ ol,ul{margin:0;padding-inline-start:1.2rem}li+li{margin-top:.35rem}dt{font-weigh
 .pack-options{max-height:16rem;overflow:auto;padding:.2rem}
 .divider{padding-top:.65rem;border-top:1px solid var(--line)}[hidden]{display:none!important}
 @media(max-width:690px){.grid{grid-template-columns:minmax(0,1fr)}button{min-height:2.75rem}}
+#desk-brief>summary{cursor:pointer;font-weight:650}
+#brief-cards,.brief-plots{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem;align-items:start}
+#brief-cards h3{margin-right:auto}
+#brief-cards>.card{background:var(--bg)}
+#brief-charts,#brief-cards meter,#brief-cards input{grid-column:1/-1;width:100%}
+.brief-plots canvas{display:block;width:100%;color:var(--accent);background:var(--panel);border-radius:.4rem}
+.brief-focused :is(.masthead,#status,#brief-form,#brief-tools,#brief-notice,#desk-brief>summary),.brief-focused #desk>:not(#desk-brief){display:none}
+.brief-focused #brief-cards{grid-template-columns:minmax(0,1fr)}
+@media(max-width:810px){#brief-cards,.brief-plots{grid-template-columns:minmax(0,1fr)}#brief-cards .row{gap:.4rem}}

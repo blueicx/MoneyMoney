@@ -145,13 +145,14 @@ test('option payoff remains available from fresh two-sided quotes when nonessent
 });
 
 test('option payoff uses verified bid/ask sides and computes capped vertical-spread risk', () => {
-  const quoteTime = new Date().toISOString();
+  const nowMs = Date.UTC(2026, 11, 17, 15);
+  const quoteTime = new Date(nowMs).toISOString();
   const call = (strike, bidPrice, askPrice) => ({
     instrumentName: `SPY-20261218-${strike}-C`, strike, optionType: 'call', bidPrice, askPrice,
     quoteQuality: { status: 'quoted' }, expiryMs: Date.UTC(2026, 11, 18), quoteTime,
   });
   const result = calculateOptionPayoff({
-    spot: 100,
+    spot: 100, nowMs,
     multiplier: 100,
     legs: [
       { row: call(100, 4.8, 5), action: 'buy', contracts: 1 },
@@ -168,7 +169,7 @@ test('option payoff uses verified bid/ask sides and computes capped vertical-spr
 });
 
 test('option payoff rejects mixed underlyings even when expiry and quote quality match', () => {
-  const nowMs = Date.now();
+  const nowMs = Date.UTC(2026, 11, 17, 15);
   const quoteTime = new Date(nowMs).toISOString();
   const row = symbol => ({ instrumentName: `${symbol}261218C00100000`, strike: 100, optionType: 'call', bidPrice: 1, askPrice: 1.1,
     quoteQuality: { status: 'quoted' }, expiryMs: Date.UTC(2026, 11, 18), quoteTime });
@@ -180,7 +181,7 @@ test('option payoff rejects mixed underlyings even when expiry and quote quality
 });
 
 test('option payoff binds contract identities to the requested underlying symbol', () => {
-  const nowMs = Date.now();
+  const nowMs = Date.UTC(2026, 11, 17, 15);
   const quoteTime = new Date(nowMs).toISOString();
   const row = { instrumentName: 'SPY261218C00100000', strike: 100, optionType: 'call', bidPrice: 1, askPrice: 1.1,
     quoteQuality: { status: 'quoted' }, expiryMs: Date.UTC(2026, 11, 18), quoteTime };

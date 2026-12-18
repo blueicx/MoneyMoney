@@ -307,7 +307,7 @@ fs.writeFileSync(path.join(target, 'index.html'), deferStockChartMarkup(html));
 for (const page of ['private-research.html','offline-research-workpack.html','custom-indicators.html','daily-research.html']) {
   const filePath = path.join(target, page);
   fs.writeFileSync(filePath, fs.readFileSync(filePath, 'utf8').replace(
-    /((?:src|href)=")\/((?:private-research|offline-research-workpack(?:-crypto)?|custom-indicators|daily-research)\.(js|css))"/g,
+    /((?:src|href)=")\/((?:private-research|offline-research-workpack(?:-crypto)?|custom-indicators|daily-research|desk-brief)\.(js|css))"/g,
     (_match, start, file, extension) => start + emit(path.basename(file, '.' + extension), fs.readFileSync(path.join(source, file)), extension) + '"',
   ));
 }

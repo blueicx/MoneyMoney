@@ -1,6 +1,7 @@
 import type {DataLakeCatalog} from '../storage/data-lake';
 import type {MarketId} from './research-contracts';
 import {parseEvidenceTimestamp} from '../utils/evidence-time';
+import {marketWindow} from './desk-brief';
 
 const day=86_400_000, cap=8, threshold=3;
 type Catalog=Pick<DataLakeCatalog,'resolveInstrument'|'listSnapshots'|'readSnapshotBarsExact'>;
@@ -14,7 +15,7 @@ const iso=(value:number)=>new Date(value).toISOString();
 const number=(value:unknown)=>typeof value==='number'&&Number.isFinite(value)&&value>0?value:null;
 
 /** A short, fixed-evidence watchlist scan. It deliberately does not fetch quotes. */
-export async function quickResearchMoves(market:MarketId,now:number,watchlist:()=>string[],catalog:Catalog){
+export async function quickResearchMoves(market:MarketId,now:number,watchlist:()=>string[],catalog:Catalog,includeWindow=false){
   if(!Object.hasOwn(kind,market)||!Number.isFinite(now))throw Error('快速研究市场或时间无效');
   let ids:string[];
   try{
@@ -43,16 +44,17 @@ export async function quickResearchMoves(market:MarketId,now:number,watchlist:()
       const snapshot=await catalog.readSnapshotBarsExact(saved,{maxRows:6000,maxFileBytes:8*1024*1024});
       // A saved intraday observation of today's daily interval is not a
       // confirmed daily close. Require the full interval before the snapshot.
-      const [a,b]=snapshot.rows.filter(row=>time(row.timestamp)+day<=time(saved.asOf)).slice(-2);
+      const complete=snapshot.rows.filter(row=>time(row.timestamp)+day<=time(saved.asOf));
+      const [a,b]=complete.slice(-2);
       const at=time(a?.timestamp),bt=time(b?.timestamp),aa=time(a?.availabilityObservedAt),ba=time(b?.availabilityObservedAt),asOf=time(saved.asOf);
       const previous=number(a?.close),latest=number(b?.close);
       const gap=market==='crypto'?bt-at===day:bt-at>=day&&bt-at<=4*day;
       const coherent=previous&&latest&&snapshot.dataStatus==='historical'&&snapshot.currency&&snapshot.source
         &&['unadjusted','split-adjusted','forward-adjusted'].includes(snapshot.adjustment)&&gap&&at<=aa&&bt<=ba&&aa<=asOf&&ba<=asOf&&asOf<=now;
-      if(!coherent){
+      if(!coherent||complete.length>2&&time(complete.at(-3)?.timestamp)>=at){
         rows.push({...unknown,reason:'两笔价格、复权、币种或时点不能核验'});continue;
       }
-      const reference={id:saved.id,contentHash:saved.contentHash,source:snapshot.source,adjustment:snapshot.adjustment,currency:snapshot.currency,
+      const reference={id:saved.id,contentHash:saved.contentHash,source:snapshot.source!,adjustment:snapshot.adjustment,currency:snapshot.currency!,
         asOf:saved.asOf,from:iso(at),to:iso(bt)};
       if(now-bt>4*day){
         rows.push({...unknown,status:'stale' as const,reference,reason:'最新保存价格已超过四天，不列为近期异动'});continue;
@@ -62,6 +64,7 @@ export async function quickResearchMoves(market:MarketId,now:number,watchlist:()
         rows.push({...unknown,reason:'保存价格的变动幅度不可核验'});continue;
       }
       rows.push({instrument,status:Math.abs(pct)>=threshold?'move' as const:'quiet' as const,movePct:pct,reference,
+        ...(includeWindow?{window:marketWindow(market,instrument,complete,reference,now)}:{}),
         reason:'最近两笔可核验的日线收盘价；不推断中间是否存在停牌或数据缺失'});
     }catch{rows.push({...unknown,reason:'保存的快照、文件或 Hash 暂不可核验'});}
   }

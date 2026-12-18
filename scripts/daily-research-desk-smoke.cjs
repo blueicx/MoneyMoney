@@ -32,6 +32,17 @@ async function fixture(){
  project=store.link(project.id,project.version,{kind:'evidence',id:snapshot.id});
  new EventStudyRepository(stateStore).save({id:studyId,market,instrument,eventAt:at,title:'今天保存的事件研究',postEventSampleSize:0});
  new UnifiedAlertStore().addWatchlist(instrument);
+ for(const symbol of ['MSFT','NVDA','AMD','INTC','TSLA']){
+  const id='stock:us:'+symbol;
+  catalog.registerInstrument({type:'stock',venue:'us',symbol});
+  await catalog.stageBars({market,dataset:'bars',instrument:symbol,timeframe:'1d',source:'Isolated desk daily bars',
+   publishedAt:iso(today-day/2),adjustment:'unadjusted',units:{price:'USD'},rows:Array.from({length:22},(_,j)=>({
+    timestamp:iso(today-(23-j)*day),open:100+j,high:101+j,low:99+j,close:100+j,volume:j<17?500:1000
+   }))});
+  const fixed=await catalog.queryBarsAsOf({market,instrument:id,timeframe:'1d',asOf:iso(Date.now()+1000),availability:'observed'});
+  assert.equal(fixed.dataStatus,'historical');
+  new UnifiedAlertStore().addWatchlist(id);
+ }
  const accounts=new SimulationAccountStore(stateStore),account={accountId:'desk-sim',currency:'USD',initialCash:'1000',maxOrderAmount:'200',maxPositionAmount:'500'};
  const proof=accounts.preview(account);
  accounts.confirm(account,proof.contentHash,proof.revision,'desk-calendar-account',true,proof.confirmationToken,proof.expiresAt,'desk-fixture');
@@ -137,6 +148,62 @@ async function main(){
   await page.setViewportSize({width:390,height:850});
   await page.getByRole('listitem').filter({hasText:'AAPL 测试财报'}).getByText('查看人工检查事项',{exact:true}).tap();
   await page.getByText('先核实是否发生及是否修订',{exact:true}).waitFor();
+  await page.locator('#desk-brief summary').tap();
+  const briefUrl=base+root+'/brief?market=stocks';
+  assert.equal((await page.request.get(briefUrl+'&rows=x')).status(),400);
+  assert.equal((await page.request.get(briefUrl+'&account=unknown')).status(),404);
+  await page.locator('#brief-account').fill('desk-sim');
+  const response=page.waitForResponse(r=>r.url().includes('/desk/brief?'));
+  await page.locator('#brief-form button').tap();
+  assert.match((await response).headers()['cache-control'],/private, no-store/);
+  await page.locator('#brief-risk').getByText(/可用现金 1000/).waitFor();
+  await page.locator('#brief-thesis').getByRole('link',{name:/论点复核示例/}).waitFor();
+  const plots=page.locator('.brief-plots canvas');
+  assert.equal(await plots.count(),2);
+  for(const n of [4,6]){
+   await page.getByLabel('联动图数').selectOption(String(n));assert.equal(await plots.count(),n);
+  }
+  await page.getByLabel('图 1 标的').selectOption('1');
+  assert.equal(await page.getByLabel('图 2 标的').inputValue(),'0');
+  await plots.first().tap({position:{x:12,y:25}});
+  await page.getByLabel('联动日期').press('Home');
+  assert.equal(await page.locator('.brief-plots strong').nth(1).textContent(),'当日无样本');
+  await page.getByLabel('联动日期').press('End');
+  assert.equal(await page.locator('.brief-plots strong').nth(1).textContent(),'104');
+  await page.getByLabel('上移联动看盘').tap();
+  assert.equal(await page.locator('#brief-cards>section').first().getAttribute('id'),'brief-charts');
+  await page.locator('#brief-charts [data-focus]').tap();
+  assert.equal(await page.locator('#brief-risk').isVisible(),false);
+  await page.keyboard.press('Escape');assert.ok(await page.locator('#brief-risk').isVisible());
+  for(const theme of ['light','dark','money'])for(const width of [375,390,1003,1440]){
+   await page.setViewportSize({width,height:850});await page.getByLabel('主题').selectOption(theme);
+   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),theme+' brief '+width);
+   assert.ok(await plots.first().evaluate(canvas=>{
+    const actual=canvas.getContext('2d').strokeStyle;
+    const sample=document.createElement('canvas').getContext('2d');
+    sample.strokeStyle=getComputedStyle(canvas).color;
+    return actual===sample.strokeStyle;
+   }),theme+' chart redraw');
+   if(theme==='money'&&width===390)await page.locator('#brief-charts').screenshot({path:path.join(dir,'charts-390.png')});
+  }
+  for(const ext of ['HTML','JSON']){
+   const receipt=page.waitForEvent('download');
+   await page.getByRole('button',{name:'下载 '+ext,exact:true}).click();
+   await (await receipt).saveAs(path.join(dir,'brief.'+ext.toLowerCase()));
+  }
+  const {contentHash,...body}=JSON.parse(fs.readFileSync(path.join(dir,'brief.json'),'utf8'));
+  assert.equal(require('node:crypto').createHash('sha256').update(JSON.stringify(body)).digest('hex'),contentHash);
+  const offline=await browser.newContext({offline:true}),reader=await offline.newPage();
+  await reader.goto(require('node:url').pathToFileURL(path.join(dir,'brief.html')).href);
+  assert.ok((await reader.locator('body').innerText()).includes(contentHash));await reader.pdf({path:path.join(dir,'brief.pdf'),format:'A4'});
+  await offline.close();
+  await page.locator('#brief-account').fill('');assert.equal(await plots.count(),0);
+  await page.reload();
+  await page.locator('#desk-brief summary').click();
+  await page.locator('#brief-form button').click();
+  await plots.first().waitFor();
+  assert.equal(await page.locator('#brief-cards>section').first().getAttribute('id'),'brief-charts');
+  await page.setViewportSize({width:390,height:850});
   await page.getByRole('button',{name:'快速研究',exact:true}).tap();
   await page.getByText('AAPL 下次财报',{exact:true}).waitFor();
   await page.locator('#desk-quick-filter').selectOption('moves');
@@ -149,6 +216,8 @@ async function main(){
   await chartLink.focus();
   const scroll=await page.evaluate(()=>scrollY);
   assert.ok(scroll>0,'back navigation must restore a non-zero saved position');
+  // The destination workspace may independently refresh the live calendar.
+  assert.deepEqual(fs.readFileSync(calendarCache),calendarBytes);
   await Promise.all([page.waitForURL(u=>u.pathname==='/'&&u.searchParams.get('instrument')===instrument),chartLink.press('Enter')]);
   await page.goBack();
   await page.waitForFunction(args=>document.activeElement?.dataset.quickFocus===args.focus&&Math.abs(scrollY-args.scroll)<=2,
@@ -168,8 +237,8 @@ async function main(){
   const guest=await browser.newContext();await guest.request.post(base+'/api/auth/guest');
   assert.equal((await guest.request.get(base+root+'/daily?market=stocks')).status(),403);
   assert.equal((await guest.request.get(base+root+'/quick?market=stocks')).status(),403);
+  assert.equal((await guest.request.get(briefUrl)).status(),403);
   assert.equal((await guest.request.get(contextUrl+'?account=desk-sim')).status(),403);
-  assert.deepEqual(fs.readFileSync(calendarCache),calendarBytes);
   assert.deepEqual(await data(page.request.get(base+'/api/paper/ledger')),before);
   assert.deepEqual(errors,[]);
   console.log(JSON.stringify({ok:true,isolated:true,appendOnly:true,preservedOldAssessments:true,revisionGraph:true,shanghaiDay:true,guestDenied:true,csrf:true,

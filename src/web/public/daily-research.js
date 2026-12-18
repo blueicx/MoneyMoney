@@ -41,6 +41,7 @@
  const rootUrl=(kind,instrument)=>'/?'+new URLSearchParams({market:market.value,workspace:kind,...(instrument?{instrument}:{})});
  const quick=get('desk-quick'),full=get('desk-full'),quickToggle=get('desk-quick-toggle'),quickFilter=get('desk-quick-filter');
  const quickResults=get('desk-quick-results'),quickKey='mm-daily-quick-return-v1';
+ const brief=window.installDeskBrief({api,el,button,option,rootUrl,market,get});
  let quickMode=false,quickData=null;
  const filters=['all','moves','events','reviews'];
  function restoreQuickTarget(){
@@ -114,6 +115,7 @@
   quickResults.replaceChildren(...blocks);
  }
  function setQuick(on){
+  brief.clear();get('desk-brief').hidden=on;
   quickMode=on;quick.hidden=!on;full.hidden=on;quickToggle.setAttribute('aria-pressed',String(on));quickToggle.textContent=on?'返回完整研究':'快速研究';
   updateQuickUrl();
  }
@@ -242,6 +244,7 @@
   view=!version||version===latest.thesis?.version?latest:await api('/theses/'+encodeURIComponent(id)+'?'+new URLSearchParams({market:market.value,version:String(version)}));renderThesis();
  }
  async function refreshDaily(){
+  brief.clear();
   const data=await api('/daily?'+scopeQuery());renderDesk(data);
  }
  const calendar=get('calendar'), calendarAccount=get('desk-calendar-account'), calendarRows=get('desk-calendar-rows');
@@ -282,6 +285,7 @@
   renderCalendar(await api('/calendar-review?'+params));
  }));
  async function load(){
+  brief.clear();
   if(quickMode){await loadQuick();return;}
   calendar.hidden=market.value!=='stocks';
   if(calendar.hidden){calendarRows.replaceChildren();calendarAccount.value='';}

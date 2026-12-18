@@ -50,15 +50,26 @@ export function dailyResearchDesk(market:MarketId,now:number,deps:Sources,option
   });
   return {...section(rows,partial,partial?'部分论点当前不可读取。':null),count:partial?null:current.length};
  },'本地研究项目当前不可读取。');
- const thesisReviews=options.includeThesisReviews?ifUnavailable(()=>{
-  const all=readProjects(),rows=[];
+ const readTheses=()=>{
+  const all=readProjects(),rows:{id:string;title:string;thesis:Thesis}[]=[];
   let partial=all.length>100;
   for(const item of all.slice(0,100)){
    const {thesis,thesisState}=inspect(item);
    if(thesisState==='unavailable')partial=true;
-   if(thesis&&thesis.affected>0)rows.push({id:item.id,title:item.title,thesis});
+   if(thesis)rows.push({id:item.id,title:item.title,thesis});
   }
-  return section(rows,partial,partial?'部分项目或论点无法核验，未统计全部待复查论点。':null);
+  const priority=(row:typeof rows[number])=>row.thesis.summary==='invalidation_observed'?0:row.thesis.affected>0?1:2;
+  return {rows:rows.sort((a,b)=>priority(a)-priority(b)),partial};
+ };
+ let thesisScan:ReturnType<typeof readTheses>|undefined;
+ const theses=()=>thesisScan??=readTheses();
+ const tracking=options.includeThesisReviews?ifUnavailable(()=>{
+  const {rows,partial}=theses();
+  return section(rows,partial,partial?'部分项目或论点无法核验。':null);
+ },'本地研究项目当前不可读取。'):undefined;
+ const thesisReviews=options.includeThesisReviews?ifUnavailable(()=>{
+  const {rows,partial}=theses();
+  return section(rows.filter(row=>row.thesis.affected>0),partial,partial?'部分项目或论点无法核验，未统计全部待复查论点。':null);
  },'本地研究项目当前不可读取。'):undefined;
  const events=ifUnavailable(()=>{
   const saved=deps.events(market).filter(e=>e.market===market&&daytime(e.createdAt)).sort((a,b)=>Date.parse(b.createdAt)-Date.parse(a.createdAt));
@@ -72,7 +83,8 @@ export function dailyResearchDesk(market:MarketId,now:number,deps:Sources,option
    ({id,title,kind,version,observedAt:observedAt??null,invalidReason:invalidReason??null})),data.more,
    data.more?'队列超过读取预算，未统计全部未完成项。':null);
  },'本地复查队列当前不可读取。');
- const snapshot={schemaVersion:1,market,day,timezone,asOf:new Date(now).toISOString(),projects,events,reviews,...(thesisReviews?{thesisReviews}:{}),
+ const snapshot={schemaVersion:1,market,day,timezone,asOf:new Date(now).toISOString(),projects,events,reviews,
+  ...(tracking?{thesisReviews,tracking}:{}),
   coverage:'只读取已保存的项目、研究和复查记录，不代表市场当天的全部事件。'};
  return {...snapshot,contentHash:createHash('sha256').update(JSON.stringify(snapshot)).digest('hex')};
 }

@@ -38,3 +38,10 @@ test('quick research includes older affected theses and discloses failed checks 
  assert.equal(quick.thesisReviews.status,'partial');
  assert.deepEqual(quick.projects.rows,[]);
 });
+test('tracking includes old observed invalidations even when the referenced files did not change',()=>{
+ const deps={projects:()=>[{id:'p1',market:'stocks',title:'Held',version:1,updatedAt:'2026-10-01T00:00Z',openReviews:0}],
+  theses:()=>({version:2,affected:0,summary:'invalidation_observed'}),events:()=>[],reviews:()=>({more:false,items:[]})};
+ const quick=dailyResearchDesk('stocks',now,deps,{includeThesisReviews:true});
+ assert.equal(quick.thesisReviews.count,0);
+ assert.equal(quick.tracking.rows[0].thesis.summary,'invalidation_observed');
+});

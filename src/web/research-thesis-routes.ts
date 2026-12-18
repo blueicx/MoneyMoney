@@ -4,6 +4,7 @@ import type {ResearchThesisStore} from '../features/research-thesis-store';
 import type {dailyResearchDesk} from '../features/daily-research-desk';
 import type {buildCalendarReview} from '../features/event-calendar-review';
 import type {quickResearchMoves} from '../features/quick-research-moves';
+import {buildDeskBrief,renderDeskBrief} from '../features/desk-brief';
 import type {AuthPayload} from './auth';
 type Request=express.Request&{user?:AuthPayload};
 type Response=express.Response;
@@ -16,7 +17,9 @@ function market(value:unknown):MarketId{
 }
 export function createResearchThesisRouter(deps:{thesis:ResearchThesisStore;desk:(scope:MarketId,includeThesisReviews?:boolean)=>ReturnType<typeof dailyResearchDesk>;
  calendarReview:(accountId?:string)=>Promise<ReturnType<typeof buildCalendarReview>>;
- quick?:(scope:MarketId)=>ReturnType<typeof quickResearchMoves>;
+ quick?:(scope:MarketId,cutoff?:number,extended?:boolean)=>ReturnType<typeof quickResearchMoves>;
+ drift?:(scope:MarketId)=>Parameters<typeof buildDeskBrief>[2];
+ ledger?:(id:string)=>Parameters<typeof buildDeskBrief>[3];
  adminOnly:(req:Request,res:Response)=>boolean;csrfValid:(req:Request)=>boolean}){
  const router=express.Router();
  router.use((req:Request,res,next)=>{res.set('Cache-Control','private, no-store');if(deps.adminOnly(req,res))next();});
@@ -36,6 +39,28 @@ export function createResearchThesisRouter(deps:{thesis:ResearchThesisStore;desk
  router.get('/quick',async(req:Request,res:Response)=>{
   try{allowed(req.query,['market']);const scope=market(req.query.market);if(!deps.quick)throw Error('未配置快速研究');return res.json({success:true,data:await deps.quick(scope)});}
   catch{return res.status(400).json({success:false,reason:'快速研究需要明确市场，保存的自选可能暂不可核验'});}
+ });
+ router.get('/brief',async(req:Request,res:Response)=>{
+  let scope:MarketId;
+  const account=req.query.account;
+  try{
+   allowed(req.query,['market','account']);scope=market(req.query.market);
+   if(account!==undefined&&(typeof account!=='string'||!/^[a-zA-Z0-9_-]{1,64}$/.test(account)||['constructor','prototype','__proto__'].includes(account)))throw Error();
+  }catch{return res.status(400).json({success:false,reason:'请选择市场并检查模拟账户编号'});}
+  try{
+   const desk=deps.desk(scope,true);
+   let ledger=null,drift=null;
+   if(typeof account==='string'){
+    try{ledger=deps.ledger?.(account);}catch{/* Return the same response for missing and unreadable accounts. */}
+    if(!ledger)return res.status(404).json({success:false,reason:'指定模拟账本不可核验'});
+   }
+   try{drift=deps.drift?.(scope)??null;}catch{/* Report unknown coverage separately. */}
+   if(!deps.quick)throw Error();
+   const scan=await deps.quick(scope,Date.parse(desk.asOf),true);
+   if(scan.market!==scope||desk.market!==scope)throw Error();
+   const report=buildDeskBrief(desk,scan,drift,ledger);
+   return res.json({success:true,data:{report,html:renderDeskBrief(report)}});
+  }catch{return res.status(503).json({success:false,reason:'已保存的简报资料暂不可核验'});}
  });
  router.get('/calendar-review',async(req:Request,res:Response)=>{
   const account=req.query.account;
