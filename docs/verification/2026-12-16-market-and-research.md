@@ -35,3 +35,19 @@
 - 首轮全量回归有三项期权用例失败。固定样本在 12 月 18 日到期，将测试报价与试算时点固定在此前一天，生产到期检查保持原样。期权定向测试 19 项通过，包含拒绝过期合约。
 - 续签后源站回环严格 HTTPS 健康检查成功。公网 Node HTTPS 返回 200，证书 SHA-256 与源站记录一致，为 06F49A75B20A15D30C4B1D6869BE40A2106DE8F67F81C805EFBA1745ABF0D8E9。新证书有效至 2027-03-18 11:31:06 UTC。nginx 与 certbot.timer 均 active，域名部署钩子已安装。Windows curl 报 CRYPT_E_REVOCATION_OFFLINE，该客户端检查仍未通过。
 - 最终串行回归 mm-1218-desk-regression-r2.log 退出 0，622 文件、3002 项通过，失败、取消与跳过均为零。SHA-256 3cf44f1f374de24c41d7472ca580b9a89734d093ad3a2a44367041b66c934aa4。
+
+### 冻结构建 dbde4a9
+
+- 提交 dbde4a99821b3a84df1fd808db2bc05b65fc2acb，核对 1584 个源码文件、2079 个发布文件及压缩资源。归档 SHA-256 为 0827bec68ee8449e78f017a9645029fccc4e04c1f32f83e857ff9615e1cec2f4。
+- 固定行情单轮测量跳过空事件层布局，桌面冷启动 2651 ms，手机 3220 ms，对照前后较快值分别为 2760、3109 ms。该改动仅在隔离副本测试，未纳入发布。
+- 正式夹测见 E:/MYC/mm-2026-12-18-final-performance-dbde4a9/bracket.json。1987bd7 前后夹测共 36 个样本。桌面冷、热均有空图，不可比较。手机冷启动 2603.2 → 3691.5 ms，热启动 548.9 → 918 ms，均未通过。
+- 新签名隔离轮次 862979ab-1f4b-4236-b178-901296e9ac56，指纹 092f2ae5fc510d013386a51d38f72330e7469cca4859dce432cde7a2d1eeef1a。描述符 E:/MYC/mm-research-dbde4a9-24h-run.json。预热时间不纳入正式验收。
+- 终态 failed。股票 stock-quotes 预热时页面 readyState 为 complete，仍有 1 个请求未结束，120000 ms 内未稳定。末尾网络日志有 SEC Form 4 请求，未能证明与浏览器待处理请求一一对应。子进程运行 121174 ms，正式测量 0 分钟，0 周期，0 重启。首次加载未完成，无来源探针或终验结论，不续算、不重启。
+- 原始目录 E:/MYC/mm-research-dbde4a9-24h-supervised/runs/862979ab-1f4b-4236-b178-901296e9ac56。soak-report.json SHA-256 CE34B710A9F5E6ECA5C639E88D8ECBAA5D159B66DD0D84FF9F5427DD34A15CF9，network.ndjson 9772BBC1726FEFACABC39D0AB1F8C1D7394DD05688EF1D1863EC5B66EB69F43D，supervisor.log 2ADF1B49E7D4F123B64D7F168B12E94CF3B271D07E30759FE6C254C3B1B6518A。source-probes.ndjson 未生成。
+
+### 2026 年 12 月 20 日生产发布
+
+- 业务版本 dbde4a99821b3a84df1fd808db2bc05b65fc2acb 的 [CI](https://github.com/blueicx/MoneyMoney/actions/runs/50315663217) 通过。12 月 18 日备份阶段 SSH 断开，12 月 20 日重新核对线上旧版、暂存文件与配置指纹，重新执行备份。发布专用脚本副本跳过旧备份清理，原有 17 份全部保留。
+- 备份 2026-12-19T20-56-52-727Z（UTC）含 79 个文件，隔离恢复通过。15 份损坏期权文件按原件隔离，覆盖为部分。旧版 aca0493 在隔离目录通过只读回滚演练，回滚目录 /opt/moneymoney/dist.rollback-dbde4a9-20261218。
+- 服务运行在 view-only 模式。源站 2079 个文件和公网 40 个资源核验通过。10 个 runner、调度和配置文件指纹与发布前一致。公网 HTTPS 版本匹配，56 项匿名及访客访问均返回 401 或 403，四市场及 SNDK 只读浏览器验收通过。
+- 发布及公网检查记录位于 E:/MYC/mm-2026-12-18-release-prep，deploy-dec20.exit 和 live-dec20.exit 均为 0。首屏性能和 24 小时验收仍未通过。
