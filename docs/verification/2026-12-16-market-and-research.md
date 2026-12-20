@@ -163,3 +163,14 @@ mm1220-composite 尝试从运行时函数名路由调用，但计时包装器会
 E:/MYC/mm1220-event-release 归档构建指纹 93b9a9e0b0150be49d93d5931b499159acd8f966c847837cac4b59fa716d7fc0，包 SHA-256 ffb818509b27e70c9b6aa0904078a77940923649079cfbeed922982f01449478。生产快照 2026-12-20T20-25-51-781Z，清单 SHA-256 437adfcfa62553025690b2e7c601d935eeee1a03155315ff352a3df7596a34e5。两库和 81 文件隔离恢复通过，15 份损坏记录保持隔离。ab23f8e 回滚演练通过，回滚目录 /opt/moneymoney/dist.rollback-2809a2f-20261221。生产 2083 文件匹配，view-only、runner 与调度配置指纹核对通过，公网 40 项资产、56 项权限、四市场及 SNDK 只读浏览器通过。
 
 短测 E:/MYC/mm-event-2809a2f-20min-run.json，runId 1dd0b5fb-3170-4279-9565-1e27242c05b8，2026-12-21 04:20:31 上海时间启动。前九轮零重启，首轮股票和虚拟币 fetchAgeMs 为 -7 和 -12，按原规则视作无效，后八轮四市场探测有效。隔离网络拒绝了翻译等非白名单请求。跟进 moneymoney-2809a2f 已启用，短测和正式验收仍待终态。
+
+### 2026-12-21 06:16 上海时间 · 2809a2f 短测中断
+
+签名监督器 inspect 核对上述提交和构建指纹后，判定 1dd0b5fb-3170-4279-9565-1e27242c05b8 为 interrupted。心跳缺口 5,819,084 ms，超过 300,000 ms。PID 26832 已不存在，无法再次核对活进程身份，退出原因未知。最后采样 04:39:22.627，17 轮累计 1,129,263.7083 ms，零重启，未满 20 分钟。报告停留在 running，滚动资源及来源进度通过，未生成连续运行和公开来源终验。68 条原始探测与报告一致，网络日志可解析 7,118 条。保留原件，不续算、不重启，未启动正式 24 小时轮次。
+
+原件目录 E:/MYC/mm-event-2809a2f-20min-supervised/runs/1dd0b5fb-3170-4279-9565-1e27242c05b8，SHA-256 如下。
+
+- soak-report.json FBD690AA2A0E68718532943734A2CB7674DF441DA7F7EA32F7542D706362F07E
+- source-probes.ndjson 1A3684CF6EFE810AE56F24D14448D9DFA8E433092C389F2DBDAF2605FB65703A
+- network.ndjson 0853D970CD447B82A3160231BD0D30280A7BE308BA6E765721714DC0137BAE4C
+- supervisor.log D0E1C0109836E0E3819CD7D2609AE7BCE96625679C3E11299D3DFE44DE807D3E
