@@ -399,6 +399,7 @@
   window.MoneyTradingChart={createView,windowFor,pan,latest,zoom,countdown,select,decorate,clear,render,statusFor,restoreView,scheduleFrame,scalePrice,resetPrice,priceRange,pivotLevels,supportResistanceLineLayout,drawSupportResistance,paperMarkersFor,mergeHistory,measureRange,verifyPaperEvidenceEnvelope,verifyPaperExecutionEvidenceEnvelope,formatPaperExecutionEvidence};
   window.MoneyTradingChart.priceAlertDraft=priceAlertDraft;
   Object.assign(window.MoneyTradingChart,{dispose,axisLabel,drawTimeAxis,explainSource,sourceExplanationText,renderSourceDetails,showSourceState,cursorIndexAtTime,getCursor,pickCandle,temporalEvidenceRows,getTemporalSeries,snapshotView,applySavedView,navigateClosedEvidence});
+  window.MoneyTradingChart.visibleRows=canvas=>mounts.get(canvas)?.info?.rows;
   window.MoneyTradingChart.redraw=canvas=>mounts.get(canvas)?.info?.redraw();
   function whenDomReady(callback) {
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', callback, { once: true });

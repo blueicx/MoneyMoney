@@ -88,6 +88,30 @@ async function run() {
       assert.equal(recovered.sourceStatus.secForm4, 'ok');
       assert.doesNotMatch(JSON.stringify(recovered.sectionReasons), /读取超时/);
     }
+    const eventPosition = await page.evaluate(() => {
+      const canvas = document.getElementById('stock-kline');
+      const rows = window.MoneyTradingChart.visibleRows(canvas);
+      const index = Math.floor(rows.length / 2);
+      window.mmFixtureSavedEvents = window.mmStockChartEvents;
+      const item = { id: 'fixture-event', title: 'Offline viewport event', occurredAt: new Date(rows[index].time).toISOString() };
+      window.mmStockChartEvents = [item];
+      redrawStockChartEventMarkers();
+      const marker = document.querySelector('#stock-chart-event-markers [data-chart-event-id="fixture-event"]');
+      const rect = canvas.getBoundingClientRect(), box = marker?.getBoundingClientRect();
+      const expected = rect.left + 58 + (index + 0.5) * (rect.width - 146) / rows.length;
+      const result = { found: !!marker, dx: box && Math.abs(box.left + box.width / 2 - expected), dy: box && box.top - rect.top };
+      result.time = rows[index].time;
+      return result;
+    });
+    assert.ok(eventPosition.found && eventPosition.dx < 1 && Math.abs(eventPosition.dy - 6) < 1, JSON.stringify(eventPosition));
+    await page.locator('#stock-chart-event-markers [data-chart-event-id="fixture-event"]').tap({timeout:5000});
+    assert.match(await page.locator('#stock-chart-evidence-detail').textContent(), /Offline viewport event/);
+    assert.equal(await page.evaluate(() => stockChartKlines[stockChartFocusIndex]?.time), eventPosition.time);
+    await page.evaluate(() => {
+      window.mmStockChartEvents = window.mmFixtureSavedEvents;
+      delete window.mmFixtureSavedEvents;
+      redrawStockChartEventMarkers();
+    });
     const chart = await page.evaluate(() => {
       const section = document.querySelector('[data-collapse-key="stocks-market"]');
       new MutationObserver(records => {

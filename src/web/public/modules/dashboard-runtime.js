@@ -6666,7 +6666,7 @@ async function loadStockChartEventRail(force = false) {
   }
 }
 function focusStockChartTimestamp(value) {
-  const timestamp = Date.parse(String(value || ''));
+  const timestamp = typeof value === 'number' ? value : Date.parse(String(value || ''));
   if (!Number.isFinite(timestamp) || !stockChartKlines?.length) return false;
   let date = '';
   try { date = new Intl.DateTimeFormat('en-CA', { timeZone: stockChartExchangeTimezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(timestamp)); }
@@ -6727,49 +6727,61 @@ function appendPointLifecycleAction(host,point,kind){
 function redrawStockChartEventMarkers() {
   const host = document.getElementById('stock-chart-event-markers');
   const canvas = document.getElementById('stock-kline');
-  if (!host || !canvas || !stockChartKlines?.length) { host?.replaceChildren(); return; }
-  const rect = canvas.getBoundingClientRect();
+  const events = window.mmStockChartEvents || [];
+  const bars = canvas && stockChartKlines?.length && events.length ? window.MoneyTradingChart?.visibleRows?.(canvas) : null;
+  if (!host || !bars?.length) { host?.replaceChildren(); return; }
+  let formatter;
+  try { formatter = new Intl.DateTimeFormat('en-CA', { timeZone: stockChartExchangeTimezone, year: 'numeric', month: '2-digit', day: '2-digit' }); }
+  catch { host.replaceChildren(); return; }
+  const dayKey = at => Number.isFinite(at) && Math.abs(at) <= 8.64e15 ? formatter.format(at) : '';
+  const days = new Map();
+  bars.forEach((bar, index) => {
+    const time = Number(bar.time), date = dayKey(time);
+    if (!date) return;
+    if (!days.has(date)) days.set(date, []);
+    days.get(date).push({ index, time });
+  });
+  const intervalMs = ({ '1m': 60_000, '5m': 300_000, '15m': 900_000, '1h': 3_600_000 })[String(currentStockKlinePeriod || '').toLowerCase()];
+  const matches = [];
+  for (const [index, item] of events.entries()) {
+    const value = item.occurredAt || item.scheduledAt || item.publishedAt || item.timelineAt || item.at || item.date;
+    const eventTime = typeof value === 'number' ? value : Date.parse(value || '');
+    const date = dayKey(eventTime), candidates = days.get(date);
+    if (!candidates) continue;
+    let nearest = candidates[0];
+    if (intervalMs) {
+      for (const bar of candidates) if (Math.abs(bar.time - eventTime) < Math.abs(nearest.time - eventTime)) nearest = bar;
+      if (Math.abs(nearest.time - eventTime) > intervalMs * 2) continue;
+    }
+    matches.push({ item, index, date, barIndex: nearest.index });
+    if (matches.length === 24) break;
+  }
+  if (!matches.length) { host.replaceChildren(); return; }
+  const rect = canvas.getBoundingClientRect(), layer = host.getBoundingClientRect();
   const width = rect.width || canvas.clientWidth || 0;
-  if (!width) return;
-  const visibleCount = Math.max(0, Math.min(stockChartKlines.length, stockKlineVisibleCount()));
-  const bars = stockChartKlines.slice(0, visibleCount);
-  const dayKey = value => {
-    const at = Date.parse(String(value || ''));
-    if (!Number.isFinite(at)) return '';
-    try { return new Intl.DateTimeFormat('en-CA', { timeZone: stockChartExchangeTimezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(at)); }
-    catch { return new Date(at).toISOString().slice(0, 10); }
-  };
-  const firstDate = dayKey(bars[0]?.time), lastDate = dayKey(bars[bars.length - 1]?.time);
-  const intraday = ['1m', '5m', '15m', '1h'].includes(String(currentStockKlinePeriod || '').toLowerCase());
-  const intervalMs = ({ '1m': 60_000, '5m': 300_000, '15m': 900_000, '1h': 3_600_000 })[String(currentStockKlinePeriod || '').toLowerCase()] || 0;
-  const matches = (window.mmStockChartEvents || []).map((item, index) => {
-    const eventTime = Date.parse(String(item.occurredAt || item.scheduledAt || item.publishedAt || item.timelineAt || item.at || item.date || ''));
-    const date = dayKey(eventTime);
-    let barIndex = -1;
-    if (intraday && Number.isFinite(eventTime) && bars.length) {
-      let distance = Infinity;
-      bars.forEach((bar, index) => {
-        const delta = Math.abs(Number(bar.time) - eventTime);
-        if (dayKey(bar.time) === date && delta < distance) { distance = delta; barIndex = index; }
-      });
-      if (distance > intervalMs * 2) barIndex = -1;
-    } else barIndex = bars.findIndex(bar => dayKey(bar.time) === date);
-    return { item, index, date, barIndex };
-  }).filter(row => row.date && row.date >= firstDate && row.date <= lastDate && row.barIndex >= 0);
   host.replaceChildren();
+  if (!width) return;
   const lanes = new Map();
-  matches.slice(0, 24).forEach(({ item, index, date, barIndex }) => {
+  matches.forEach(({ item, index, date, barIndex }) => {
     const lane = lanes.get(date) || 0; lanes.set(date, lane + 1);
     const button = document.createElement('button');
     button.type = 'button'; button.className = 'stock-chart-event-marker'; button.dataset.chartEventIndex = String(index);
     button.style.left = `${Math.max(0, Math.min(100, ((58 + (barIndex + .5) * Math.max(0, width - 146) / Math.max(1, bars.length)) / width) * 100))}%`;
     button.dataset.chartEventId = String(item.id || index);
-    button.style.top = `${6 + lane * 23}px`;
+    button.style.top = `${rect.top - layer.top + 6 + lane * 23}px`;
     button.textContent = item.kind === 'news' ? 'N' : 'E';
     const timeKind = item.occurredAt ? '发生' : item.scheduledAt ? '计划' : item.publishedAt ? '发布' : '时间';
     button.title = `${item.title || '事件'} · ${timeKind} ${date}`;
     button.setAttribute('aria-label', `定位${timeKind}时间：${item.title || '未命名事件'}，${date}`);
-    button.addEventListener('click', () => { showStockChartEvidence(item, 'event'); focusStockChartTimestamp(item.occurredAt || item.scheduledAt || item.publishedAt || item.timelineAt || item.at || item.date); });
+    const sourceIndex = stockChartRenderedStartIndex + barIndex;
+    const candleTime = bars[barIndex].time;
+    button.addEventListener('click', () => {
+      if (stockChartKlines[sourceIndex]?.time !== candleTime || sourceIndex >= stockKlineVisibleCount()) return;
+      showStockChartEvidence(item, 'event');
+      stockChartFocusIndex = sourceIndex;
+      updateStockKlineFocusControl();
+      redrawStockKlineSelection();
+    });
     host.appendChild(button);
   });
 }
@@ -7572,6 +7584,7 @@ function setStockKlineViewState(state, reason = '') {
   if (!ready) {
     window.MoneyTradingChart?.clear(document.getElementById('stock-kline'));
     stockChartKlines = [];
+    document.getElementById('stock-chart-event-markers')?.replaceChildren();
     stockChartIntradaySession = null;
     stockChartReplayIndex = -1;
     stockChartFocusIndex = null;

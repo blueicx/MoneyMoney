@@ -90,3 +90,50 @@ test('chart event identity remains scoped to the selected stock and preserves re
   assert.equal(window.stockChartEventInstrumentId(), 'stock:us:USAR');
   dom.window.close();
 });
+
+test('stock events use exchange days and actual drawn candles, including intraday limits', t => {
+  const dom = new JSDOM('<canvas id="stock-kline"></canvas><div id="stock-chart-event-markers"></div>', { runScripts: 'outside-only' });
+  t.after(() => dom.window.close());
+  const w = dom.window, host = w.document.querySelector('div'), canvas = w.document.querySelector('canvas');
+  const at = Date.parse('2026-03-09T19:30:00Z');
+  w.stockChartKlines = [-3, 0, 1, 2].map(day => ({time:at + day * 86400000}));
+  w.stockKlineVisibleCount = () => 4;
+  w.stockChartRenderedStartIndex = 1;
+  w.stockChartExchangeTimezone = 'America/New_York';
+  w.currentStockKlinePeriod = '1d';
+  canvas.getBoundingClientRect = () => ({width:546,top:70,left:0});
+  host.getBoundingClientRect = () => ({width:546,top:20,left:0});
+  let drawn = w.stockChartKlines.slice(1,3);
+  w.MoneyTradingChart = {visibleRows: () => drawn};
+  w.mmStockChartEvents = [
+    {id:'outside',occurredAt:'2026-03-06T20:00:00Z'},
+    {id:'late',publishedAt:'2026-03-10T01:30:00Z'},
+    {id:'invalid',scheduledAt:'bad-date'},
+    {id:'future',scheduledAt:'2026-03-11T19:30:00Z'},
+  ];
+  const start = html.indexOf('function redrawStockChartEventMarkers(');
+  w.eval(html.slice(start,html.indexOf('\n}',start)+2));
+  const ids = () => Array.from(host.children, x => x.dataset.chartEventId);
+  w.redrawStockChartEventMarkers();
+  assert.deepEqual(ids(), ['late']);
+  assert.match(host.firstChild.title,/2026-03-09/);
+  assert.ok(Math.abs(parseFloat(host.firstChild.style.left)*5.46-158)<0.01);
+  w.stockChartRenderedStartIndex = 0;
+  w.currentStockKlinePeriod='5m';
+  drawn=[{time:at},{time:at+300000}];
+  w.mmStockChartEvents=[{id:'near',occurredAt:at+330000},{id:'far',occurredAt:at+901000}];
+  w.redrawStockChartEventMarkers();
+  assert.deepEqual(ids(),['near']);
+  assert.ok(Math.abs(parseFloat(host.firstChild.style.left)*5.46-358)<0.01);
+  w.stockChartKlines = drawn;
+  w.stockChartFocusIndex = null;
+  w.showStockChartEvidence = () => {};
+  w.updateStockKlineFocusControl = () => {};
+  w.redrawStockKlineSelection = () => {};
+  w.focusStockChartTimestamp = () => { w.stockChartFocusIndex = 0; };
+  host.firstChild.click();
+  assert.equal(w.stockChartFocusIndex,1,'select the nearest candle, not the first candle that day');
+  drawn=[];
+  w.redrawStockChartEventMarkers();
+  assert.equal(host.childElementCount,0);
+});
