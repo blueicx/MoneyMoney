@@ -89,3 +89,22 @@ CI 50584652999 通过。新备份 2026-12-20T05-21-15-750Z 保留 18 份旧备�
 
 固定行情下 mm-stock-workspace-resources-t3DrE3 与 mm-stock-workspace-resources-PB8DZq 对比，80 个标记的图层元素 1041 → 241，监听器 80 → 6。隐藏后只保留空层与 6 个委托监听器。后者验证 390px 触屏展开和释放。mm-live-kline-Bd6to9 验证两侧边缘键盘打开、说明框实际命中、Esc 关闭和三主题图表交互。33 项定向测试通过。独立实验 mm1220-tip 中途退出，不能用于首屏性能结论。
 串行回归 E:/MYC/mm1220-pattern-regression.log 退出 0，623 文件 3005 项通过，零失败、取消、跳过。SHA-256 90CD8A8E60206A85A73C82E16195C6B2BD1849D93F40D746B71B670CB82B9267。
+
+### 2026-12-20 形态说明修复发布与性能复核
+
+ab23f8e77ddd204657b52c99144c37585801a1aa 的 CI 50612806558 已通过。固定构建指纹 afba87803b3b4dc41b9a174ff5f86d8a0d432070974089690b554e2272b72245，发布包 SHA-256 ae7f2582aa261c8bb5dc93983877870737b0219b9dc8c50da06ba692bae46228。
+
+E:/MYC/mm1220-pattern-perf/bracket.json 共 36 个样本，基线 1987bd7。1440px 冷启动前基线首样本空图，不可比较。1440px 热启动 681 → 1106.9 ms，390px 冷启动 3041.3 → 3723.1 ms，热启动 709.7 → 1083.5 ms，三组均未达标。保留形态说明可访问性修复，首屏性能目标未通过。
+
+生产备份 2026-12-20T10-29-29-249Z，清单 SHA-256 0e02d2e4f9dfd8db705101585003396dbaea5bcf056d9194fb173ef40a662382。隔离恢复两库及 81 份文件，15 份损坏记录保持隔离，数据覆盖 partial。796c93c 隔离回滚通过。上传前流程中断，确认旧版在线、远端无上传包后重验 CI、备份清单和生产配置，再继续发布。2083 个生产文件匹配，view-only 服务正常，runner 数量、配置、调度和配置文件指纹一致。回滚目录 /opt/moneymoney/dist.rollback-ab23f8e-20261220。证据 E:/MYC/mm1220-pattern-release。
+
+20 分钟短测 e4688aa2-53a9-4e16-9156-e71f6a5f11c7 未通过。监督器计时 318572.6386 ms 后中断，首次复查心跳缺口 5922285 ms，进程已不存在，原因未确定。股票探测 3/5 有效，其他三市场各 5/5。短测没有正式轮次的 120 秒预热，未启动 24 小时轮次，未续算或重启。
+
+短测原始文件 SHA-256（E:/MYC/mm-pattern-ab23f8e-20min-supervised/runs/e4688aa2-53a9-4e16-9156-e71f6a5f11c7）
+
+- soak-report.json CAA12C13E4FCF87A699CEECCD738C5D779DFFBA4A8307C98B3DBAD8D1FF724AB
+- network.ndjson 624E49900630EB73563645C0339F75A4ABE43815D7DBE6D01CA0D05A293529F6
+- source-probes.ndjson 98DCBADBF4C5D28446AB3E6E24ED1893738C352D9E48CDB1E9E9FAEB91325C75
+- supervisor.log 34789A2BD0CD3C305BDB4D1307D4F01B1336E4481E651442A819AF9A254A5EAA
+
+公网版本匹配，40 项资产、56 项访问权限检查通过，线上只读浏览器验收通过股票、期权、虚拟币、预测市场和 SNDK。live-dec20.exit 为 0。
