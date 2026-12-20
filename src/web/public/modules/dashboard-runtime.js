@@ -6585,7 +6585,10 @@ function renderStockChartEventRail(payload) {
   }).sort((left, right) => Date.parse(String(right?.occurredAt || right?.scheduledAt || right?.publishedAt || right?.timelineAt || right?.at || 0)) - Date.parse(String(left?.occurredAt || left?.scheduledAt || left?.publishedAt || left?.timelineAt || left?.at || 0))).slice(0, 40);
   window.mmStockChartEvents = eligible;
   const statuses = payload?.sourceStatus || {};
-  const statusSummary = Object.entries(statuses).map(([name, value]) => `${name} ${value}`).join(' · ');
+  const statusSummary = Object.entries(statuses).map(([name, value]) => {
+    const reason = payload?.sectionReasons?.[name];
+    return [name, value, ['unavailable', 'partial'].includes(value) && reason].filter(Boolean).join(' ');
+  }).join(' · ');
   if (status) status.textContent = `${payload?.dataStatus || 'unknown'}${statusSummary ? ` · ${statusSummary}` : ''}${stockChartAsOf ? ` · 截至 ${stockChartAsOf.slice(0, 10)}` : ''}`;
   if (!eligible.length) {
     host.innerHTML = `<div class="empty-tip">${stockEscapeHtml(payload?.reason || (Number.isFinite(asOfTime) ? '该历史时点之前没有具备发布时间的事件' : '当前标的暂无可核验事件'))}</div>`;

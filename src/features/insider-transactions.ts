@@ -134,19 +134,19 @@ export function buildSecArchiveCandidates(accessionNumber: string, primaryDocume
   ].filter(Boolean)));
 }
 
-async function fetchJson<T>(url: string): Promise<T> {
+async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
   const response = await fetch(url, {
     headers: buildSecHeaders(),
-    signal: AbortSignal.timeout(15_000),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000),
   });
   if (!response.ok) throw new Error(`SEC HTTP ${response.status}`);
   return response.json() as Promise<T>;
 }
 
-async function fetchText(url: string): Promise<string> {
+async function fetchText(url: string, signal?: AbortSignal): Promise<string> {
   const response = await fetch(url, {
     headers: buildSecHeaders(),
-    signal: AbortSignal.timeout(12_000),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(12_000)]) : AbortSignal.timeout(12_000),
   });
   if (!response.ok) throw new Error(`SEC HTTP ${response.status}`);
   return response.text();
@@ -330,7 +330,7 @@ export function classifyForm4Coverage(input: {
   return { dataStatus: 'empty', reason: `SEC submissions 已响应；近 ${WINDOW_DAYS} 天没有可解析的内部人交易记录` };
 }
 
-export async function getInsiderRadar(symbolInput: string): Promise<InsiderRadarResult> {
+export async function getInsiderRadar(symbolInput: string, signal?: AbortSignal): Promise<InsiderRadarResult> {
   const symbol = symbolInput.trim().toUpperCase().replace(/^US/, '');
   if (!symbol || /[^A-Z.-]/.test(symbol)) throw new Error('Invalid US symbol');
 
@@ -339,12 +339,13 @@ export async function getInsiderRadar(symbolInput: string): Promise<InsiderRadar
   if (cached && Date.now() - cached.ts < 30 * 60_000) return cached.value;
 
   const records = await loadTickerRecords();
+  signal?.throwIfAborted();
   const record = records.find(item => item.ticker === symbol);
   if (!record) throw new Error(`Unknown SEC ticker: ${symbol}`);
 
   const paddedCik = record.cik.padStart(10, '0');
   const payload = await fetchJson<SubmissionsPayload>(
-    `https://data.sec.gov/submissions/CIK${paddedCik}.json`
+    `https://data.sec.gov/submissions/CIK${paddedCik}.json`, signal
   );
   const recent = payload.filings?.recent;
   const forms = recent?.form || [];
@@ -376,15 +377,18 @@ export async function getInsiderRadar(symbolInput: string): Promise<InsiderRadar
       for (const candidate of buildSecArchiveCandidates(entry.accessionNumber, entry.primaryDocument)) {
         try {
           const sourceUrl = `https://www.sec.gov/Archives/edgar/data/${Number(record.cik)}/${noDash}/${encodeURIComponent(candidate)}`;
-          const xml = await fetchText(sourceUrl);
+          signal?.throwIfAborted();
+          const xml = await fetchText(sourceUrl, signal);
           if (/<ownershipDocument/i.test(xml)) return parseForm4Transactions(xml, entry.filingDate, sourceUrl);
           lastError = new Error(`Unexpected Form 4 payload: ${candidate}`);
         } catch (error) {
+          signal?.throwIfAborted();
           lastError = error;
         }
       }
       throw lastError;
     }));
+    signal?.throwIfAborted();
     for (const result of results) {
       if (result.status === 'fulfilled') { successfulFilings += 1; transactions.push(...result.value); }
       else failedFilings += 1;
@@ -412,6 +416,7 @@ export async function getInsiderRadar(symbolInput: string): Promise<InsiderRadar
     sources: ['SEC EDGAR Form 4', 'SEC Company Tickers'],
   };
 
+  signal?.throwIfAborted();
   resultCache.set(cacheKey, { ts: Date.now(), value });
   if (resultCache.size > 100) {
     const oldest = [...resultCache.entries()].sort((a, b) => a[1].ts - b[1].ts)[0];

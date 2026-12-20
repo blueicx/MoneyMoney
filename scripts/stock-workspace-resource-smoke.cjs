@@ -31,7 +31,7 @@ const bars = Array.from({ length: 300 }, (_, index) => {
 async function run() {
   assert.ok(Number.isFinite(duration) && duration >= 0 && duration <= 30 * 60000);
   const log = fs.openSync(path.join(data, 'server.log'), 'a');
-  const server = spawn(process.execPath, ['--require', path.join(root, 'tests/helpers/offline-drill-guard.cjs'), path.join(root, 'dist/web/server.js')],
+  const server = spawn(process.execPath, ['--require', path.join(root, 'tests/helpers/offline-drill-guard.cjs'), ...(process.env.MM_SLOW_EVENTS === '1' ? ['--require', path.join(root, 'tests/helpers/slow-stock-events.cjs')] : []), path.join(root, 'dist/web/server.js')],
     { cwd: data, env, windowsHide: true, stdio: ['ignore', log, log] });
   fs.closeSync(log);
   const report = { samples: [], measurements: [], pageErrors: [], restarts: 0, transitions: [], data, duration, status: 'running' };
@@ -79,6 +79,15 @@ async function run() {
     });
     await page.goto(base + '/?market=stocks&workspace=stock-quotes&instrument=AAPL&timeframe=1d');
     await page.waitForFunction(() => document.querySelector('#stock-chart-card')?.dataset.klineState === 'ready');
+    if (process.env.MM_SLOW_EVENTS === '1') {
+      await page.waitForFunction(() => document.querySelector('#stock-chart-event-status')?.textContent.includes('Form 4 读取超时'), null, { timeout: 18000 });
+      assert.ok(await page.evaluate(() => window.mmStockChartEvents.some(row => row.title === 'Offline news')));
+      const retry = await context.request.get(base + '/api/events/entities?market=stocks&instrument=stock:us:AAPL');
+      assert.equal(retry.status(), 200);
+      const recovered = await retry.json();
+      assert.equal(recovered.sourceStatus.secForm4, 'ok');
+      assert.doesNotMatch(JSON.stringify(recovered.sectionReasons), /读取超时/);
+    }
     const chart = await page.evaluate(() => {
       const section = document.querySelector('[data-collapse-key="stocks-market"]');
       new MutationObserver(records => {

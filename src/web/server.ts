@@ -208,6 +208,7 @@ import { getMacroCalendar, getGlobalCryptoMetrics } from '../features/external-m
 import { getStablecoinLiquidity } from '../features/stablecoin-liquidity';
 import { getYieldQuality, yieldQualityHttpResponse } from '../features/yield-quality';
 import { getCotRadar } from '../features/cftc-positioning';
+import { readStockEventSources } from '../features/stock-event-deadline';
 import { getInsiderRadar } from '../features/insider-transactions';
 import { getAnalystConsensusSnapshot } from '../features/analyst-consensus';
 import { getFundamentalQuality } from '../features/fundamental-quality';
@@ -4721,13 +4722,27 @@ function eventInstrumentRef(market: MarketId, instrumentId: string) {
   return normalizeInstrumentRef({ type: type as InstrumentType, venue, symbol, title: symbol, aliases: [] });
 }
 
-async function loadStockEventTimeline(ref: ReturnType<typeof eventInstrumentRef>) {
+async function loadStockEventTimeline(ref: ReturnType<typeof eventInstrumentRef>, interactive = false) {
   if (ref.type !== 'stock') throw new Error('股票披露时间线只接受股票标的');
-  const timeline = await unifiedInstrumentService.timeline(ref);
-  const [form4Result, form13fResult] = await Promise.allSettled([
-    getInsiderRadar(ref.symbol),
-    guruHoldings.getGuruStockHolders(ref.symbol),
-  ]);
+  const sources = {
+    timeline: () => unifiedInstrumentService.timeline(ref),
+    form4: (signal?: AbortSignal) => getInsiderRadar(ref.symbol, signal),
+    form13f: () => guruHoldings.getGuruStockHolders(ref.symbol),
+  };
+  const result = interactive ? await readStockEventSources(sources) : null;
+  const base = result?.timeline;
+  const reason = base?.status === 'rejected' ? '基础事件读取失败或超时' : '';
+  const timeline: Awaited<ReturnType<typeof sources.timeline>> = !base
+    ? await sources.timeline()
+    : base.status === 'fulfilled' ? base.value : {
+      instrument: ref, generatedAt: new Date().toISOString(), items: [],
+      sourceStatus: { events: 'unavailable', news: 'unavailable', filings: 'unavailable' },
+      sectionReasons: { events: reason, news: reason, filings: reason },
+    };
+  const [form4Result, form13fResult] = result
+    ? [result.form4, result.form13f] as const
+    : await Promise.allSettled([sources.form4(), sources.form13f()]);
+  if (interactive) timeline.generatedAt = new Date().toISOString();
   const form4 = form4Result.status === 'fulfilled' ? form4Result.value : null;
   const form13f = form13fResult.status === 'fulfilled' ? form13fResult.value : null;
   const merged = mergeStockDisclosureTimeline({
@@ -4822,7 +4837,7 @@ async function readEventIntelligence(req: express.Request, res: express.Response
       res.json(decisionEnvelope({ market,instrument:ref.id,data,dataStatus:data.length ? 'historical' : 'empty',source,updatedAt:now,reason:reason || (data.length ? '采集变化事件，不代表官方新闻发布时间；不用于推断历史入场条件' : '当前历史区间没有可比快照事件') }));
       return;
     }
-    const timeline = market === 'stocks' ? await loadStockEventTimeline(ref) : await unifiedInstrumentService.timeline(ref);
+    const timeline = market === 'stocks' ? await loadStockEventTimeline(ref, true) : await unifiedInstrumentService.timeline(ref);
     const entities = buildEventEntities(timeline.items, { market, instrument: ref.id, retrievedAt: timeline.generatedAt, asOf: timeline.generatedAt });
     const data = grouped ? clusterEventEntities(entities) : entities;
     const availability = summarizeTimelineAvailability({ market, itemCount: data.length, sourceStatus: timeline.sourceStatus, sectionReasons: timeline.sectionReasons });
