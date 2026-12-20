@@ -7042,6 +7042,44 @@ function renderChartPatternMarkers(targetId, patterns, getPosition) {
   const offsetY = canvasRect && layerRect ? canvasRect.top - layerRect.top : 0;
   const compact = positioned.length >= 6 && chartWidth / positioned.length < 55;
   layer.replaceChildren();
+  if (!layer.dataset.patternEvents) {
+    layer.dataset.patternEvents = 'true';
+    const close = marker => {
+      marker.classList.remove('is-open');
+      marker.setAttribute('aria-expanded', 'false');
+      const tip = marker.querySelector('.chart-pattern-tooltip');
+      tip.hidden = true;
+      tip.textContent = marker.title;
+    };
+    const handle = event => {
+      const marker = event.target.closest('.chart-pattern-marker');
+      if (!marker?.showPatternDetails) return;
+      if (event.type === 'keydown') {
+        if (event.key === 'Escape' && !marker.querySelector('.chart-pattern-tooltip').hidden) {
+          event.stopPropagation();
+          close(marker);
+        }
+        return;
+      }
+      if (event.type === 'focusout') return close(marker);
+      if (event.type === 'pointerout') {
+        if (!marker.contains(event.relatedTarget) && !marker.matches(':focus,.is-open')) close(marker);
+        return;
+      }
+      if (event.type === 'pointerover' && marker.contains(event.relatedTarget)) return;
+      if (event.type === 'click') {
+        if (event.target.closest('.chart-pattern-tooltip')) return;
+        if (marker.classList.contains('is-open')) return close(marker);
+        layer.querySelectorAll('.chart-pattern-marker.is-open').forEach(close);
+        marker.classList.add('is-open');
+        marker.setAttribute('aria-expanded', 'true');
+      }
+      marker.showPatternDetails();
+    };
+    for (const type of ['pointerover', 'pointerout', 'focusin', 'focusout', 'keydown', 'click']) {
+      layer.addEventListener(type, handle);
+    }
+  }
   positioned.forEach(({ item, index, position }) => {
     const direction = item.direction === 'bullish' ? '看涨' : item.direction === 'bearish' ? '看跌' : '中性';
     const color = item.direction === 'bearish' ? '#fb7185' : item.direction === 'bullish' ? '#34d399' : '#fbbf24';
@@ -7058,32 +7096,44 @@ function renderChartPatternMarkers(targetId, patterns, getPosition) {
     const maxBottom = Number.isFinite(Number(position.maxY)) ? Number(position.maxY) + offsetY : chartHeight - 4;
     const left = clamp(Number(position.x) + offsetX - markerWidth / 2, minLeft, Math.max(minLeft, maxRight - markerWidth));
     const top = clamp(Number(position.y) + offsetY, minTop, Math.max(minTop, maxBottom - markerHeight));
-    marker.style.cssText = `position:absolute;left:${left}px;top:${top}px;width:${markerWidth}px;height:${markerHeight}px;box-sizing:border-box;line-height:20px;padding:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:center;background:transparent;border:none;color:${color};font:${compact ? '14px' : '10px'} Inter,system-ui,sans-serif;cursor:pointer;pointer-events:auto;`;
+    marker.style.cssText = `position:absolute;left:${left}px;top:${top}px;width:${markerWidth}px;height:${markerHeight}px;box-sizing:border-box;line-height:20px;padding:0;overflow:visible;white-space:nowrap;text-align:center;background:transparent;border:none;color:${color};font:${compact ? '14px' : '10px'} Inter,system-ui,sans-serif;cursor:pointer;pointer-events:auto;`;
     marker.tabIndex = 0;
-    marker.textContent = compact ? '◆' : item.label;
+    const caption = document.createElement('span');
+    caption.style.cssText = 'display:block;overflow:hidden;text-overflow:ellipsis;';
+    marker.appendChild(caption);
+    caption.textContent = compact ? '◆' : item.label;
     const tooltipId = `${targetId}-tooltip-${item.index}-${index}`;
     marker.setAttribute('aria-label', `${item.label}，${direction}，点击查看形态说明`);
     marker.title = `${item.label} · ${direction} · ${targetId === 'stock-chart-patterns' ? formatStockKlineTime(item.time) : formatChartTime(item.time)}`;
     marker.setAttribute('aria-expanded', 'false');
     marker.setAttribute('aria-describedby', tooltipId);
-    if (top < 160) marker.classList.add('tooltip-below');
+
 
     const tooltip = document.createElement('div');
     tooltip.className = 'chart-pattern-tooltip';
     tooltip.id = tooltipId;
     tooltip.role = 'tooltip';
-    tooltip.innerHTML = `
-      <div style="font-weight:bold;margin-bottom:4px;color:var(--text)">${stockEscapeHtml(item.label)} <span style="font-size:10px;font-weight:normal;color:var(--text-secondary)">(${direction} · 置信度 ${stockEscapeHtml(item.confidence || '未知')})</span></div>
-      <div style="margin-bottom:4px"><strong>时间：</strong>${stockEscapeHtml(targetId === 'stock-chart-patterns' ? formatStockKlineTime(item.time) : formatChartTime(item.time))}</div>
-      <div style="margin-bottom:4px"><strong>点位：</strong>${stockEscapeHtml(formatPatternOHLC(item))}</div>
-      <div style="margin-bottom:4px"><strong>触发条件：</strong>${stockEscapeHtml(item.condition || '条件未知')}</div>
-      <div style="margin-bottom:6px"><strong>通常含义：</strong>${stockEscapeHtml(item.meaning || '暂无说明')}</div>
-      <div style="font-size:9px;color:var(--text-secondary)">${stockEscapeHtml(item.disclaimer || '形态仅供参考，不作为买卖建议。')}</div>
-    `;
-    marker.addEventListener('click', () => {
-      const open = marker.classList.toggle('is-open');
-      marker.setAttribute('aria-expanded', String(open));
-    });
+    tooltip.hidden = true;
+    tooltip.textContent = marker.title;
+    marker.showPatternDetails = () => {
+      if (!tooltip.firstElementChild) {
+        tooltip.innerHTML = `
+        <div style="font-weight:bold;margin-bottom:4px;color:var(--text)">${stockEscapeHtml(item.label)} <span style="font-size:10px;font-weight:normal;color:var(--text-secondary)">(${direction} · 置信度 ${stockEscapeHtml(item.confidence || '未知')})</span></div>
+        <div style="margin-bottom:4px"><strong>时间：</strong>${stockEscapeHtml(targetId === 'stock-chart-patterns' ? formatStockKlineTime(item.time) : formatChartTime(item.time))}</div>
+        <div style="margin-bottom:4px"><strong>点位：</strong>${stockEscapeHtml(formatPatternOHLC(item))}</div>
+        <div style="margin-bottom:4px"><strong>触发条件：</strong>${stockEscapeHtml(item.condition || '条件未知')}</div>
+        <div style="margin-bottom:6px"><strong>通常含义：</strong>${stockEscapeHtml(item.meaning || '暂无说明')}</div>
+        <div style="font-size:9px;color:var(--text-secondary)">${stockEscapeHtml(item.disclaimer || '形态仅供参考，不作为买卖建议。')}</div>
+      `;
+      }
+      tooltip.hidden = false;
+      tooltip.style.maxWidth = chartWidth + 'px';
+      const width = tooltip.offsetWidth;
+      tooltip.style.left = (clamp(left + markerWidth / 2 - width / 2, 0, chartWidth - width) - left) + 'px';
+      const below = chartHeight - top - markerHeight;
+      marker.classList.toggle('tooltip-below', below >= top);
+      tooltip.style.maxHeight = Math.max(40, Math.max(below, top) - 12) + 'px';
+    };
     marker.appendChild(tooltip);
     layer.appendChild(marker);
   });

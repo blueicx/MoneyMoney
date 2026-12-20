@@ -538,7 +538,9 @@
     .chart-signal-detail { margin:6px 0; padding:7px 9px; border:1px solid var(--border); border-radius:8px; background:var(--bg-secondary); color:var(--text-secondary); font-size:10px; line-height:1.45; overflow-wrap:anywhere; }
     .chart-signal-empty { color:var(--text-secondary); font-size:11px; }
     .chart-pattern-marker { position:relative; }
-    .chart-pattern-marker:hover, .chart-pattern-marker:focus { outline:none; z-index:10; }
+    .chart-pattern-marker:hover, .chart-pattern-marker:focus, .chart-pattern-marker.is-open { z-index:10; }
+    .chart-pattern-marker:focus-visible { outline:2px solid currentColor; }
+    .chart-pattern-marker .chart-pattern-tooltip { transform:none; box-sizing:border-box; overflow:auto; overflow-wrap:anywhere; }
     .chart-pattern-marker.is-open .chart-pattern-tooltip { opacity:1; pointer-events:auto; }
     .chart-pattern-tooltip { position:absolute; bottom:100%; left:50%; transform:translateX(-50%); margin-bottom:8px; width:220px; background:var(--bg); border:1px solid var(--border); border-radius:8px; padding:10px; font-size:11px; text-align:left; color:var(--text); box-shadow:var(--shadow); opacity:0; pointer-events:none; transition:opacity 0.2s; z-index:20; white-space:normal; line-height:1.4; }
     .chart-pattern-marker:hover .chart-pattern-tooltip, .chart-pattern-marker:focus .chart-pattern-tooltip { opacity:1; }

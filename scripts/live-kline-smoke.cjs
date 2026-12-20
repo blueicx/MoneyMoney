@@ -241,6 +241,20 @@ async function main() {
       });
     });
     assert.equal(patternMarkerBounds.length,2,'edge fixture markers should remain available');
+    for (const index of [0, 1]) {
+      const marker = page.locator('#stock-chart-patterns .chart-pattern-marker').nth(index);
+      await marker.focus();
+      await marker.press('Enter');
+      const visible = await marker.evaluate(button => {
+        const tip = document.getElementById(button.getAttribute('aria-describedby'));
+        const rect = tip.getBoundingClientRect();
+        return rect.width > 100 && rect.left >= 0 && rect.right <= innerWidth &&
+          tip.contains(document.elementFromPoint(rect.left + 15, rect.top + 15));
+      });
+      assert.ok(visible, 'open pattern explanation must be hit-testable beyond the icon at edge ' + index);
+      await marker.press('Escape');
+      assert.equal(await marker.getAttribute('aria-expanded'), 'false');
+    }
     for(const marker of patternMarkerBounds){
       assert.ok(marker.left>=marker.bounds.left-0.5&&marker.right<=marker.bounds.right+0.5,`pattern icon escaped horizontal plot bounds: ${JSON.stringify(marker)}`);
       assert.ok(marker.top>=marker.bounds.top-0.5&&marker.bottom<=marker.bounds.bottom+0.5,`pattern icon escaped vertical price bounds: ${JSON.stringify(marker)}`);

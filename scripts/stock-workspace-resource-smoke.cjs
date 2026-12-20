@@ -98,6 +98,14 @@ async function run() {
       return !!section;
     });
     assert.ok(chart);
+    const icons = page.locator('#stock-chart-patterns .chart-pattern-marker');
+    const icon = icons.last();
+    await icon.scrollIntoViewIfNeeded();
+    await icon.tap({timeout:5000});
+    assert.equal(await icon.getAttribute('aria-expanded'), 'true');
+    assert.equal(await page.locator('#stock-chart-patterns .chart-pattern-tooltip strong').count(), 4);
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('#stock-chart-patterns .chart-pattern-tooltip strong').count(), 0);
     const sample = async (stage) => {
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       await cdp.send('HeapProfiler.collectGarbage');
