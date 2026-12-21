@@ -66,16 +66,33 @@ async function worker({dir,runId}){
   MONEYMONEY_SOAK_RUN_ID:runId,MONEYMONEY_SOAK_DATA_DIR:path.dirname(record.logPath),MONEYMONEY_SOAK_MINUTES:String(record.requestedMinutes),
   MONEYMONEY_SOAK_CYCLES:String(record.requestedCycles),MONEYMONEY_SOAK_SAMPLE_MS:'60000',MONEYMONEY_SOAK_OFFLINE:'0',
   MONEYMONEY_SOAK_WARMUP_SECONDS:record.requestedMinutes===1440?'120':'0'}});
- child.on('message',message=>{if(message?.type==='soak-heartbeat'&&message.runId===runId){try{state.heartbeat(dir,runId,{identity:ownIdentity,stage:message.stage,phase:message.phase,measurementStartedAt:message.measurementStartedAt,measuredElapsedMs:message.measuredElapsedMs});}catch(error){process.stderr.write(`heartbeat failed: ${error.message}\n`);requestedStop=/gap|sleep|identity/i.test(error.message)?'HEARTBEAT_GAP':'HEARTBEAT_INVALID';child.kill('SIGTERM');}}});
  let requestedStop=null,forceKill;
  const stopOwnedChild=()=>{if(child.exitCode===null&&child.signalCode===null){child.kill('SIGTERM');clearTimeout(forceKill);forceKill=setTimeout(()=>child.kill('SIGKILL'),2000);}};
+ child.on('message',message=>{
+  if(requestedStop||message?.type!=='soak-heartbeat'||message.runId!==runId)return;
+  try{
+   state.heartbeat(dir,runId,{identity:ownIdentity,stage:message.stage,phase:message.phase,measurementStartedAt:message.measurementStartedAt,measuredElapsedMs:message.measuredElapsedMs});
+  }catch(error){
+   process.stderr.write(`heartbeat failed: ${error.message}\n`);
+   requestedStop='HEARTBEAT_REJECTED';
+   // Unlike the watchdog's inspectRun, heartbeat throws before writing a terminal record.
+   try{
+    const current=state.readRun(dir,runId);
+    if(current.signature===record.signature&&state.validRunProof(current)&&['warming','running'].includes(current.status)){
+     const reason=error.code||error instanceof SyntaxError?'heartbeat record unavailable':error.message;
+     state.finishRun(dir,runId,'interrupted',reason);
+    }
+   }catch(writeError){process.stderr.write(`heartbeat interruption could not be recorded: ${writeError.message}\n`);}
+   stopOwnedChild();
+  }
+ });
  const onWorkerSignal=()=>{requestedStop='WORKER_STOPPED';stopOwnedChild();};process.once('SIGTERM',onWorkerSignal);process.once('SIGINT',onWorkerSignal);
  const budgetMs=(record.requestedMinutes+Math.max(12,Math.ceil(record.requestedMinutes*.1)))*60000;let watchdog,poll;const result=await new Promise(resolve=>{let settled=false;const done=value=>{if(settled)return;settled=true;clearTimeout(watchdog);clearInterval(poll);clearTimeout(forceKill);process.removeListener('SIGTERM',onWorkerSignal);process.removeListener('SIGINT',onWorkerSignal);resolve(value);};poll=setInterval(()=>{try{const observed=state.inspectRun(dir,runId,{identity:ownIdentity});if(observed.status==='interrupted'){requestedStop='HEARTBEAT_GAP';stopOwnedChild();}}catch(error){process.stderr.write(`watchdog inspect failed: ${error.message}\n`);}},30000);poll.unref();watchdog=setTimeout(()=>{requestedStop='SUPERVISOR_BUDGET_EXCEEDED';stopOwnedChild();},budgetMs);watchdog.unref();child.once('error',()=>done({code:127,signal:requestedStop}));child.once('exit',(code,signal)=>done({code,signal:requestedStop||signal}));});fs.closeSync(logFd);
  let status=result.signal==='SUPERVISOR_BUDGET_EXCEEDED'?'failed':result.signal?'interrupted':result.code===0?'passed':'failed',reason=result.signal==='SUPERVISOR_BUDGET_EXCEEDED'?'finite supervisor runtime budget exceeded':result.signal?('soak child received '+result.signal):result.code===0?null:('soak child exited '+result.code);
  if(status==='passed'){
   try{const report=JSON.parse(fs.readFileSync(path.join(path.dirname(record.logPath),'soak-report.json'),'utf8'));state.finishRun(dir,runId,'passed',null,report);}
   catch(error){status='failed';reason=`acceptance evidence missing or invalid: ${error.message}`;state.finishRun(dir,runId,status,reason);}
- }else if(result.signal!=='HEARTBEAT_GAP')state.finishRun(dir,runId,status,reason);
+ }else if(!['HEARTBEAT_GAP','HEARTBEAT_REJECTED'].includes(result.signal))state.finishRun(dir,runId,status,reason);
  return status==='passed'?0:1;
 }
 function startRun(options){

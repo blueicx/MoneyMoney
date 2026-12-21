@@ -19,19 +19,28 @@ test('worker CLI returns failure when the signed run fails or lacks evidence',as
  fs.cpSync(path.join(__dirname,'../scripts/lib'),path.join(scripts,'lib'),{recursive:true});
  fs.writeFileSync(path.join(dist,'build-info.json'),JSON.stringify({commit:'a'.repeat(40)}));
  const build=require('../scripts/lib/soak-build-identity.cjs').readBuildIdentity(root);
- for(const [code,reason] of [[37,/soak child exited 37/],[0,/acceptance evidence missing or invalid/]]){
+ const heartbeat=stage=>`process.send({type:'soak-heartbeat',runId:process.env.MONEYMONEY_SOAK_RUN_ID,stage:'${stage}'});setTimeout(()=>process.exit(42),3000);`;
+ const sealed=`require('./lib/soak-run-state.cjs').finishRun(process.cwd(),process.env.MONEYMONEY_SOAK_RUN_ID,'interrupted','prior interruption');`;
+ for(const [source,status,reason,age=0] of [
+  ['process.exit(37)','failed',/soak child exited 37/],
+  ['process.exit(0)','failed',/acceptance evidence missing or invalid/],
+  [heartbeat('warming'),'interrupted',/heartbeat gap exceeds five minutes/,state.MAX_GAP_MS+1000],
+  [heartbeat('measurement'),'interrupted',/measurement start time is required/],
+  [sealed+heartbeat('warming'),'interrupted',/^prior interruption$/],
+ ]){
   const runId=require('node:crypto').randomUUID(),dir=path.join(root,'runs',runId);
   fs.mkdirSync(dir,{recursive:true});
-  fs.writeFileSync(path.join(scripts,'long-session-smoke.cjs'),`process.exit(${code});`);
+  fs.writeFileSync(path.join(scripts,'long-session-smoke.cjs'),source);
   const child=spawn(process.execPath,[cli,'worker','--dir',root,'--runId',runId],{stdio:'ignore',timeout:15000});
   const exit=new Promise((resolve,reject)=>{child.once('exit',resolve);child.once('error',reject);});
   const identity=state.processIdentity(child.pid);
-  state.writeRun(root,state.createRun({runId,pid:child.pid,processIdentity:identity,buildRoot:root,
+  state.writeRun(root,state.createRun({runId,pid:child.pid,processIdentity:identity,buildRoot:root,startedAt:Date.now()-age,
    expectedBuildCommit:build.commit,expectedBuildFingerprint:build.fingerprint,requestedMinutes:1,
    logPath:path.join(dir,'supervisor.log')}));
   const result=await exit,record=state.readRun(root,runId);
   assert.ok(state.validRunProof(record));
-  assert.equal(record.status,'failed');
+  assert.equal(record.status,status);
+  assert.ok(record.finishedAt>=record.startedAt);
   assert.match(record.reason,reason);
   assert.equal(result,1);
  }
