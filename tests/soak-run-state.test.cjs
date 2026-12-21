@@ -9,6 +9,34 @@ const {execFileSync,spawn}=require('node:child_process');
 const {setTimeout:delay}=require('node:timers/promises');
 const state=require('../scripts/lib/soak-run-state.cjs');
 
+test('worker CLI returns failure when the signed run fails or lacks evidence',async t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'soak-worker-exit-'));
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const scripts=path.join(root,'scripts'),dist=path.join(root,'dist');
+ fs.mkdirSync(scripts);fs.mkdirSync(dist);
+ const cli=path.join(scripts,'soak-supervisor.cjs');
+ fs.copyFileSync(require.resolve('../scripts/soak-supervisor.cjs'),cli);
+ fs.cpSync(path.join(__dirname,'../scripts/lib'),path.join(scripts,'lib'),{recursive:true});
+ fs.writeFileSync(path.join(dist,'build-info.json'),JSON.stringify({commit:'a'.repeat(40)}));
+ const build=require('../scripts/lib/soak-build-identity.cjs').readBuildIdentity(root);
+ for(const [code,reason] of [[37,/soak child exited 37/],[0,/acceptance evidence missing or invalid/]]){
+  const runId=require('node:crypto').randomUUID(),dir=path.join(root,'runs',runId);
+  fs.mkdirSync(dir,{recursive:true});
+  fs.writeFileSync(path.join(scripts,'long-session-smoke.cjs'),`process.exit(${code});`);
+  const child=spawn(process.execPath,[cli,'worker','--dir',root,'--runId',runId],{stdio:'ignore',timeout:15000});
+  const exit=new Promise((resolve,reject)=>{child.once('exit',resolve);child.once('error',reject);});
+  const identity=state.processIdentity(child.pid);
+  state.writeRun(root,state.createRun({runId,pid:child.pid,processIdentity:identity,buildRoot:root,
+   expectedBuildCommit:build.commit,expectedBuildFingerprint:build.fingerprint,requestedMinutes:1,
+   logPath:path.join(dir,'supervisor.log')}));
+  const result=await exit,record=state.readRun(root,runId);
+  assert.ok(state.validRunProof(record));
+  assert.equal(record.status,'failed');
+  assert.match(record.reason,reason);
+  assert.equal(result,1);
+ }
+});
+
 test('a live child with matching OS start identity and fresh signed heartbeat is running',async()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'soak-state-'));
  const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});

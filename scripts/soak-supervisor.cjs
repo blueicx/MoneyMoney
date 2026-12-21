@@ -104,5 +104,7 @@ async function main(argv=process.argv.slice(2)){
  if(options.command==='start'){console.log(JSON.stringify(startRun(options)));return;}
  console.log('Usage: node scripts/soak-supervisor.cjs start --profile loopback|isolated-fixed-build [--minutes 1440] [--cycles 3] [--browser chrome] [--dir PATH]\n       node scripts/soak-supervisor.cjs inspect --dir PATH --runId ID\n       node scripts/soak-supervisor.cjs inspect --descriptor PATH');
 }
-if(require.main===module)main().catch(error=>{console.error(error.message);process.exitCode=1;});
+if(require.main===module)main().then(code=>{
+ if(Number.isInteger(code))process.exitCode=code;
+}).catch(error=>{console.error(error.message);process.exitCode=1;});
 module.exports={argsOf,inspectDescriptor,readBuildIdentity,startRun,summary,worker};
