@@ -2,6 +2,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('nod
 const {performance}=require('node:perf_hooks'),{evaluateContinuousSoak}=require('./lib/continuous-soak.cjs');
 const {readBuildIdentity}=require('./lib/soak-build-identity.cjs');
 const {sourceObservation,evaluatePublicSourceEvidence}=require('./lib/soak-source-evidence.cjs');
+const {probeClock}=require('./lib/soak-clock.cjs');
 const {createSoakNetworkProgressReader}=require('./lib/soak-raw-evidence.cjs');
 const {waitForStableProgress,evaluateRollingAcceptance,evaluateSourceProgress,needsAnotherObservation}=require('./lib/soak-progress.cjs');
 const cycles=Number(process.env.MONEYMONEY_SOAK_CYCLES||3),minutes=Number(process.env.MONEYMONEY_SOAK_MINUTES||0);if(!Number.isInteger(cycles)||cycles<3||cycles>10000||!Number.isFinite(minutes)||minutes<0||minutes>1440)throw Error('Invalid soak cycles/minutes');
@@ -10,7 +11,7 @@ const offline=process.env.MONEYMONEY_SOAK_OFFLINE==='1';
 const readNetworkProgress=createSoakNetworkProgressReader(path.join(data,'network.ndjson'));
 const intervalMs=Number(process.env.MONEYMONEY_SOAK_SAMPLE_MS||(minutes>=60?60000:0));if(!Number.isInteger(intervalMs)||intervalMs<0||intervalMs>60000)throw Error('Invalid sampling interval');
 const childEnvironment={...process.env};for(const key of Object.keys(childEnvironment))if(/TOKEN|SECRET|PASSWORD|_PASS$|API_KEY|PRIVATE_KEY/.test(key.toUpperCase()))childEnvironment[key]='';
-Object.assign(childEnvironment,{MONEYMONEY_SOAK_READ_ONLY:'1',MONEYMONEY_SOAK_NETWORK_LOG:path.join(data,'network.ndjson')});
+Object.assign(childEnvironment,{MONEYMONEY_SOAK_READ_ONLY:'1',MONEYMONEY_SOAK_PROBE_CLOCK:'1',MONEYMONEY_SOAK_NETWORK_LOG:path.join(data,'network.ndjson')});
 const buildInfo=JSON.parse(fs.readFileSync(path.join(root,'dist/build-info.json'),'utf8'));
 const fingerprint=()=>readBuildIdentity(root,{requireCommit:!!runId||minutes>=60}).fingerprint;
 const buildFingerprint=fingerprint();
@@ -39,14 +40,15 @@ async function main(){let browser;const report={status:'running',runId,requested
  let round=0,lastAuthRefresh=performance.now();report.authenticationRefreshes=[];do{
   if(performance.now()-lastAuthRefresh>=6*3600000){const login=await context.request.post(base+'/api/auth/login',{data:{username,password},timeout:20000});assert.equal(login.status(),200,'isolated authentication refresh');lastAuthRefresh=performance.now();report.authenticationRefreshes.push({at:new Date().toISOString(),measuredMs:lastAuthRefresh-monotonicStarted});}
   if(!offline){const paths={stocks:'/api/stock/kline?symbol=usAAPL&period=1d&chartWindow=1',crypto:'/api/binance/klines?symbol=BTCUSDT&interval=1h&limit=30',options:'/api/options/BTC',prediction:'/api/prediction-radar?limit=10'};await Promise.all(Object.entries(paths).map(async([market,url])=>{
-   let payload,status=0,requestFailureReason=null,responseReceivedAt=null,responseHeaders={},requestStartedAt=new Date().toISOString();
+   let payload,status=0,requestFailureReason=null,responseReceivedAt=null,responseHeaders={},clock=null,requestStartedAt=new Date().toISOString();
    try{
     const response=await context.request.get(base+url,{timeout:20000});status=response.status();const headers=response.headers();
+    clock=probeClock(headers);
     responseHeaders=Object.fromEntries(['date','x-request-id','request-id','traceparent'].filter(name=>headers[name]).map(name=>[name,headers[name]]));
     const rawResponse=await response.text();try{payload=JSON.parse(rawResponse);}catch{requestFailureReason=rawResponse.trim().split('\n')[0].slice(0,240)||'invalid JSON response';payload={success:false,reason:requestFailureReason};}responseReceivedAt=new Date().toISOString();if(status>=400&&!requestFailureReason)requestFailureReason=String(payload?.reason||payload?.error||('HTTP '+status)).split('\n')[0].slice(0,240);
    }catch(error){requestFailureReason=String(error.message).split('\n')[0].slice(0,240);payload={success:false,reason:requestFailureReason};if(status||Object.keys(responseHeaders).length)responseReceivedAt=new Date().toISOString();}
    const observedAt=new Date().toISOString(),sample=sourceObservation(market,payload,status,performance.now()-monotonicStarted,observedAt);
-   Object.assign(sample,{requestStartedAt,responseReceivedAt,serverDateHeader:responseHeaders.date||null,responseHeaders,observedAt,requestFailureReason});
+   Object.assign(sample,{requestStartedAt,responseReceivedAt,serverDateHeader:responseHeaders.date||null,responseHeaders,observedAt,requestFailureReason,clock});
    report.sourceProbes.push(sample);fs.appendFileSync(path.join(data,'source-probes.ndjson'),JSON.stringify(sample)+'\n');
   }));}
   // 真实来源分支下，单个市场切换会触发该市场自己的真实外部请求链（例如期权链需并行调用

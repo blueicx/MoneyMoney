@@ -23,6 +23,7 @@ module.exports={allowedRead};
 // Installed only in isolated service children; importing the policy in a unit
 // test never changes the test process network stack.
 if(process.env.MONEYMONEY_SOAK_READ_ONLY==='1'){
+ if(process.env.MONEYMONEY_SOAK_PROBE_CLOCK==='1')require('../../scripts/lib/soak-clock.cjs').installProbeClock();
  const original=globalThis.fetch;
  globalThis.fetch=async(input,options)=>{const value=typeof input==='string'||input instanceof URL?input:input.url,method=options?.method||input?.method||'GET',started=Date.now();check(value,method);try{const response=await original(input,options);outcome(value,method,'response',response.status,started);return response;}catch(e){outcome(value,method,'failure',0,started);throw e;}};
  for(const name of ['node:http','node:https']){
