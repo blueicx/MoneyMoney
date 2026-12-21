@@ -19,3 +19,16 @@
 b9448a7 的 CI 50714948243 通过。隔离 worker 测试复现了超时心跳到达时进程已停止、磁盘仍为 warming 的问题。现在拒绝心跳时，监督器在终止子进程前核对当前记录的签名和状态，并将仍有效的活动记录写为 interrupted。覆盖超过五分钟的心跳、缺失测量起点、已封存中断原因保留。拒绝门槛不变。
 
 E:/MYC/mm1221-heartbeat-stop 记录了 48 项定向测试、构建、安全扫描、624 文件 3009 项串行回归通过，取消、失败、跳过和待办均为零。full.log SHA-256 为 54B822EED5C8ECA9485042628AF8856C3B6F7C11C6DCA1E7C1E8A8BB0D6BA0B1。独立 Chrome 离线三轮通过，无页面错误和失败检查。offline/soak-report.json SHA-256 为 5A0D8623FB438240B84CA121947206B60D02007BE3720594E024651BE39E23AA。真实来源状态 not_run，未计入长测，不推断历史中断原因。
+
+## 9defa47 固定构建验收
+
+CI 50716062776 成功。提交 9defa4758992f419ade1f80e0c329eb56fb4d89d，指纹 d75f93f30f37086bdc3822e3f4797b85919bc339c94303605e7675b2aa893525。E:/MYC/mm1221-9defa47/measure/bracket.json SHA-256 B31E21B416064BF530039493DA33EEADEA844163F04C5EF9AD5F78FB93968055。1987bd7 原条件夹测 36 次均有真实行情。1440 冷 2689.1 → 2887.2 ms，热 617.7 → 663.3 ms。390 冷 2702.2 → 3118.3 ms，热 619.1 → 679.3 ms。仅 1440 热通过，总体未通过。
+
+短测 9b863797-1fd4-451f-b2c9-d73da3d2ce82 于上海时间 2026-12-21 10:50:18.318 开始测量。启动后因 Set-Content 不支持 NoClobber，使用原始签名记录恢复描述符，未重启。签名和 OS 身份一致，监督器退出码 0。测量 1207421.428 ms，18 轮零重启，最长采样间隔 74.17 秒。72 次探测均有效且具有时钟证据，滚动资源、连续运行、真实来源及原始 NDJSON 复核通过。E:/MYC/mm1221-9defa47/20min-terminal.json 保存以下 SHA-256。
+
+- soak-report.json 60e012db055b1db443aec67f5be9ad5943845f72125dc0c28bbf9f2acb91a1fe
+- network.ndjson 85b3bf3578c9c8440e5345637cee256cd9c9b45e64e390aba6a611196ff47056
+- source-probes.ndjson 82914f23907ff3e7cd6a32d9e2fe3a93a449221db7b008227ea06b86a9a83e61
+- supervisor.log 4233ac8c7eb24d2f100e51a9069804cbcc002b6f19fd51322437d157cc1a4a04
+
+正式轮 bf9de732-7b32-4adf-83ff-5f8c8c8cdede 使用独立目录和描述符 E:/MYC/mm1221-9defa47/24h-run.json。PID 3940，OS 身份 windows:2026-12-21T03:10:49.7600870Z。股票、期权、虚拟币、预测市场预热分别为 12644、2091、2160、1064 ms，均无待处理路径。上海时间 2026-12-21 11:11:11.750 从零计时，首组四市场探测有效。尚未完成 1440 分钟，等待终验。线上未切换此构建。
